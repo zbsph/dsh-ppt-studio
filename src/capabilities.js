@@ -1,11 +1,11 @@
 /**
  * 部署能力探测（2026-09-26，第二轮）——把"这台机器上有哪些增强通道可用"收敛到**一处**。
  *
- * 为什么需要它：官方三个 office 技能（`office-docx/pptx/xlsx`）与它们假定的运行时（捆绑 Python +
+ * 为什么需要它：官方 office 技能（0.3.0 起合并为单个 `office`；此前是 `office-docx/pptx/xlsx`）与它们假定的运行时（捆绑 Python +
  * LibreOffice kit）**只在桌面端具备**（`dsh-skill-office` 由 `dsh-desktop-host` 程序化挂载；
  * `web`/`headless`/`acp` 的出厂组合不挂，npm 版也没有 Python 分发）。于是插件必须**先探测再说话**：
  *   · python-pptx 兜底引擎选解释器（优先捆绑 Python，而不是指望用户 PATH 上恰好有）；
- *   · 兜底产物是否接官方 QA（`check_office.py` 结构自证 + LibreOffice 渲染抽检）；
+ *   · 兜底产物是否接官方 QA（旧 `check_office.py` 已被上游移除；0.3 起由 `document_*` 工具承担结构/视觉校验，LibreOffice kit 渲染仍可用）；
  *   · `ppt_state.capabilities` 如实报告"有/没有"——绝不指引模型调用不存在的工具或技能。
  *
  * **三套根要分清**（2026-09-26 宿主实测结论，别混用）：
@@ -24,7 +24,8 @@ import { dirname, join } from 'node:path'
 import { dshHome } from './home.js'
 
 /** 官方三技能的名字（用于在技能注册表里探测"托管端是否提供"）。 */
-export const OFFICE_SKILL_NAMES = ['office-docx', 'office-pptx', 'office-xlsx']
+// DSH 0.3.0 起内置 office 技能合并为单个 `office`（v0.2.2-rc.5 office-single-skill 指南）。
+export const OFFICE_SKILL_NAMES = ['office']
 
 /** 是否 Windows（捆绑 Python/Kit 的路径形状只对 Windows 做过实测）。 */
 function isWin() {
@@ -138,7 +139,7 @@ export function findLibreofficeCli() {
 /**
  * 运行中 DSH 的**包根**（`@deepseek-ai/dsh` 目录）候选——用于找 npm 安装里的 office 生态包。
  *
- * 为什么需要：0.2.2 起 web（npm 全局安装）也挂 office 工具（`dsh-tool-office` + `dsh-office-kit` +
+ * 为什么需要：0.2.2 起 web（npm 全局安装）也挂 office 工具（0.3 起为 `dsh-tool-document` + `dsh-office-kit` +
  * `libreoffice-kit`），但它们位于 **DSH 安装目录**的 node_modules 下，不在 profile 的 node_modules 里，
  * 也不在桌面端 `resources` 下。三个来源按可靠性排序：
  *   ① `DSH_INSTALL_DIR` 环境变量（SDK/容器布局会设）；
@@ -165,8 +166,9 @@ export function dshPackageRoots() {
  *
  * 背景：v0.2.2-alpha.3（office-skill-resources / office-operation-tools 指南）删除了
  * `runtime/office-skills` 资源目录与 `scripts/check_office.py`；office 技能改由
- * `@deepseek-ai/dsh-skill-office` 的包内 `assets/` 提供，结构/视觉校验改由
- * `office_render` / `office_convert` / `office_recalculate` 工具承担。
+ * `@deepseek-ai/dsh-skill-office` 的包内 `assets/` 提供（0.3.0 起只剩 `assets/office`），
+ * 结构/视觉校验改由 `document_render` / `document_convert` / `document_recalculate` 工具承担
+ * （v0.2.3-alpha.2 office-tools-renamed-document 指南：tool-office → tool-document）。
  * 因此这里能定位到的只是**技能资产根**（`assets/office*`），不含旧 checker；
  * `runOfficeStructureCheck` 会如实报告"资产在、但没有 scripts/check_office.py"。
  */
@@ -185,7 +187,7 @@ export function findOfficeAssets() {
   }
   for (const cand of cands) {
     if (!existsSync(cand)) continue
-    // 新布局：assets/{office,office-docx,office-pptx,office-xlsx}（无 scripts/check_office.py）；
+    // 新布局：assets/office（0.3.0；0.2.2 时代是 assets/{office,office-docx,office-pptx,office-xlsx}），无 scripts/check_office.py；
     // 旧布局：runtime/office-skills/scripts/check_office.py。
     for (const checker of [join(cand, 'scripts', 'check_office.py'), join(cand, 'office-pptx', 'scripts', 'check_office.py')]) {
       if (existsSync(checker)) return { skillsDir: cand, checker }
@@ -250,7 +252,7 @@ export async function probeOfficeSkills(ctx) {
     available: found.length === OFFICE_SKILL_NAMES.length,
     found,
     reason: found.length === OFFICE_SKILL_NAMES.length
-      ? '托管端提供（桌面端/SDK 才有）'
-      : '本部署未提供这三个技能（web/headless 出厂组合不挂 dsh-skill-office）',
+      ? '托管端提供（桌面端/SDK/新版 web-app 才有）'
+      : '本部署未提供 office 技能（出厂组合不挂 dsh-skill-office 或该行未挂载）',
   }
 }

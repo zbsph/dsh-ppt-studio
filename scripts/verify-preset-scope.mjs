@@ -38,7 +38,8 @@
  *         2 = 仅 --strict 下的"未生效"。缺 pnpm / 缺 dsh / 缺 node 时打印 ⚠ 跳过并退出 0。
  *
  * ── 判定口径（每条断言各自写明"判据来源"）────────────────────────────────────────
- *  · 工具可见性：`ctx.get('tools').schemas(agent)` —— 即宿主 `systemPrompt.tools(context => wireSchemas(context.scope))`
+ *  · 工具可见性：`ctx.get('tools').getAll(agent)` —— 0.3.0 起 `schemas()` 已被移除（v0.2.3-alpha.2 tool-registry-roots），
+ *    改读选中根注册表的条目；这正是 `ToolStep.capture(ctx.tools, agent).declarations` 的来源。
  *    用的**同一个** `view(scope)`（dsh-tools/lib/index.js:2707 / :3023 / :2959-2985）；
  *    agent 本身即 scope key（dsh-agent-loop/lib/index.js:778 `createScope(loopCtx, this)`）。
  *  · 技能可见性：`ctx.get('skills').list({ scope: agent })`（dsh-skill 按 scope 链合并，:224-240）。
@@ -48,7 +49,7 @@
  *    `ctx.waterfall(scopeTarget(this, scope), 'system-prompt/assemble', …)`）。
  *  · 预设健康度：`ctx.get('agentPresets').list()` 行里有无 `broken` 字段
  *    （dsh-agent-preset-registry/lib/index.js:578-587；前端按 `broken === void 0` 过滤，dsh-client-ui-agent-preset/lib/client.js:1147）。
- *  · 全局残留：`ctx.get('tools').schemas(undefined)` = 无预设的全局视图。
+ *  · 全局残留：`ctx.get('tools').getAll(undefined)` = 无预设的全局视图。
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -314,7 +315,7 @@ function report(result) {
   check(`技能：= ${EXPECT_SKILLS}`, (ppt.pptSkills ?? []).length === EXPECT_SKILLS, `[${(ppt.pptSkills ?? []).join(',')}]`)
   check('提示段：sections 里有 ppt-workflow', ppt.hasWorkflowSection === true,
     `sections = [${(ppt.sections ?? []).join(', ')}]`)
-  check('模型面目录交叉核对：assembly.tools 里 ppt_* 数 = tools.schemas 里 ppt_* 数',
+  check('模型面目录交叉核对：assembly.tools 里 ppt_* 数 = tools.getAll(agent) 里 ppt_* 数',
     (ppt.assemblyPptTools ?? []).length === (ppt.pptTools ?? []).length,
     `assembly=${(ppt.assemblyPptTools ?? []).length}｜registry=${(ppt.pptTools ?? []).length}`)
 
@@ -342,11 +343,11 @@ function report(result) {
 
   // ── 判据来源（口径标注，避免"用推断代替"）──────────────────────────────────────
   head('判据来源（每个口径的 API 与宿主代码）')
-  info('工具可见性', "ctx.get('tools').schemas(agent) ← systemPrompt.tools(ctx => wireSchemas(ctx.scope))，dsh-tools/lib/index.js:2707/:3023/:2959-2985")
+  info('工具可见性', "ctx.get('tools').getAll(agent)（0.3.0 新契约；schemas 已移除）")
   info('技能可见性', "ctx.get('skills').list({ scope: agent })，dsh-skill/lib/index.js:224-240（按 scope 链合并，:111-117）")
   info('提示段可见性', "ctx.get('systemPrompt').assemble({ agent, scope: agent }) 的 sections ← dsh-agent/lib/types/dispatch.js:92-94 + dsh-agent-loop/lib/index.js:907；waterfall 按 scope 投递 dsh-system-prompt/lib/index.js:355")
   info('预设健康度', 'ctx.get(\'agentPresets\').list() 的 broken 字段，dsh-agent-preset-registry/lib/index.js:578-587')
-  info('全局残留', "ctx.get('tools').schemas(undefined)（无预设的全局视图）")
+  info('全局残留', "ctx.get('tools').getAll(undefined)（无预设的全局视图；0.3.0 新契约）")
   info('跨平面注记', '工具/技能三条断言读的是"注册表层"（模型目录同一来源）；提示段读的是"装配入口返回的 sections"。三者都不是推断。')
   return 0
 }
@@ -504,9 +505,9 @@ async function main(ctx) {
       skills: [], pptSkills: [], sections: [], hasWorkflowSection: false, assemblyPptTools: [], errors: [] }
     try { out.composedPreset = presets.composedPreset(agent.ctx) ?? null } catch (e) { out.errors.push('composedPreset: ' + e.message) }
     try {
-      const names = tools.schemas(agent).map((s) => s.name).sort()
+      const names = tools.getAll(agent).map((s) => s.name).sort()
       out.tools = names; out.toolCount = names.length; out.pptTools = names.filter((n) => n.startsWith('ppt_'))
-    } catch (e) { out.errors.push('schemas: ' + String(e?.message ?? e)) }
+    } catch (e) { out.errors.push('getAll: ' + String(e?.message ?? e)) }
     try {
       if (skills === undefined) out.errors.push('skills 服务缺失')
       else {
@@ -580,7 +581,7 @@ async function main(ctx) {
 
   // 全局视图（无预设）
   try {
-    const names = tools.schemas(undefined).map((s) => s.name).sort()
+    const names = tools.getAll(undefined).map((s) => s.name).sort()
     RESULT.matrix.global = { toolCount: names.length, pptTools: names.filter((n) => n.startsWith('ppt_')) }
     RESULT.stages.push('global-view')
     log('global tools=' + names.length + ' ppt=' + RESULT.matrix.global.pptTools.length)

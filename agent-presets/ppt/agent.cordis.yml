@@ -1,4 +1,4 @@
-# Agent preset «PPT 工作室» —— 以 DSH 0.2.2-rc.3 的 standard 预设体为基准复制，
+# Agent preset «PPT 工作室» —— 以 DSH 0.3.0-rc.1 的 standard 预设体为基准复制，
 # 唯一有意差异 = persona（PPT 工作室的人格/开工状态）。
 # 该文件由 scripts/check-preset.mjs 与随装 standard 预设逐行比对，漂移即失败。
 - id: persona
@@ -27,9 +27,6 @@
   disabled: !!js process.platform !== 'win32'
 - id: tool-fs
   name: '@deepseek-ai/dsh-tool-fs'
-  config:
-    # Set false to drop the apply_patch tool beside edit.
-    applyPatch: false
 - id: tool-fs-search
   name: '@deepseek-ai/dsh-tool-fs-search'
   config:
@@ -126,10 +123,12 @@
   config:
     fetch: true
     searchTimeoutMs: 60000
+- id: tool-cordis
+  name: '@deepseek-ai/dsh-tool-cordis'
 - id: present
   name: '@deepseek-ai/dsh-tool-present'
-- id: tool-office
-  name: '@deepseek-ai/dsh-tool-office'
+- id: tool-document
+  name: '@deepseek-ai/dsh-tool-document'
 - id: tool-plugin-manager
   name: '@deepseek-ai/dsh-plugin-manager/tools'
   disabled: true

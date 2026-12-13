@@ -110,4 +110,6 @@ node scripts/smoke.mjs
 
 - **H8 prompt 段模板变量越界会在回合开始直接失败** ✗ —— DSH 的 prompt section 按 section 注册变量：`deployment:persona-suffix` 只有 `provider`/`model`。写 `{{cwd}}` 这类未注册变量 ⇒ `unknown prompt variable`，**整轮对话起不来**（静态检查与装配探针都不一定发现）。现由 `check-preset.mjs` 的模板变量守卫在 `npm test` 拦住（白名单 `model`/`provider`）。
 
+- **H10 DSH 0.3.0 又改 standard 预设与工具契约** ✗ —— 0.3.0-rc.1 的 standard：`tool-fs` 不再写 `applyPatch` 配置、新增 `tool-cordis`、`tool-office` 被 `tool-document` 取代 ⇒ 旧预设 broken（真宿主 `tool-office … never started`）；同时 `ToolDefinition` 强制 `output { schema, render }`（缺了 22 个工具全部注册失败）、内置 office 合成单 `office` 技能且工具改名 `document_*`、Node 要求 `^24.22.3 || >=26.13.1`。升级后先跑 `check-preset --require` + 真宿主 `verify-preset-scope`，再更新 `engines.dsh`/`engines.node`/`dsh-target.json` 三处。
+
 - **H9 `npm publish` 的 registry 元数据是异步传播的** ✗ —— 发布步会先输出 `Your package is being processed…` 并返回 0，但 `registry.npmjs.org/<pkg>/<version>` 可能数分钟后才可见。**短窗口的"发后自证"会假红**（1.2.3 就是这样：发布成功、自证 5 分钟超时失败）。判据：以 registry 直接 HTTP 可见 + integrity 与本地 tgz 一致为准；自证窗口已放宽到 20 分钟。

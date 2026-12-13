@@ -2707,12 +2707,12 @@ ok('bundle：已转为公开发布 npm（无 private + publishConfig.access=publ
   ok('§40 自定位行：入口文件真实存在（拿不到入口就不追加该行——宁可不隔离，也不加一行注定 broken 的）',
     selfRow !== null && existsSync(fileURLToPath(selfRow.name)), String(selfRow?.name))
 
-  // ── 缺省档（auto）：声明 24 行（23 + 自定位行）→ 预设档实例未出现 ⇒ 自动回落全局 ────────────
+  // ── 缺省档（auto）：声明 25 行（24 + 自定位行）→ 预设档实例未出现 ⇒ 自动回落全局 ────────────
   resetAll()
   indexMod.apply(makeCtx(), { presetIds: ['ppt'] })
   await flush() // 声明走的是异步队列（inject → register），让它落地
-  ok('§40 缺省档：声明 24 行 = 23 条 standard 组合行 + 第 24 行自定位行（"只在预设里可见"靠它）',
-    declared.length === 1 && declared[0]?.plugins?.length === 24 && declared[0]?.plugins?.at(-1)?.id === 'ppt-studio-scope',
+  ok('§40 缺省档：声明 25 行 = 24 条 standard 组合行 + 第 25 行自定位行（"只在预设里可见"靠它）',
+    declared.length === 1 && declared[0]?.plugins?.length === 25 && declared[0]?.plugins?.at(-1)?.id === 'ppt-studio-scope',
     `声明=${declared.length} 次｜行数=${declared[0]?.plugins?.length}｜末行=${declared[0]?.plugins?.at(-1)?.id ?? '(无)'}`)
   ok('§40 缺省档：健康判定期间**不注册**能力面（隔离生效时 profile 档必须零能力面）',
     tools === 0 && cmds === 0 && skills === 0 && listeners === 0,
@@ -2756,14 +2756,14 @@ ok('bundle：已转为公开发布 npm（无 private + publishConfig.access=publ
     typeof globalThis.__pptScopeApplied?.at === 'number' && globalThis.__pptScopeApplied.at > 0,
     JSON.stringify(globalThis.__pptScopeApplied))
 
-  // ── 传统档（scope=profile）：不隔离、能力面全局，声明回到 23 行（不含自定位行）──────────────
+  // ── 传统档（scope=profile）：不隔离、能力面全局，声明回到 24 行（不含自定位行）──────────────
   resetAll()
   const trBase = { tools, skills }
   indexMod.apply(makeCtx(), { scope: 'profile' })
   await grace()
-  ok('§40 传统档：能力面注册在装入层（全局可见），且声明**不含**自定位行（23 行）',
+  ok('§40 传统档：能力面注册在装入层（全局可见），且声明**不含**自定位行（24 行）',
     tools - trBase.tools === 22 && skills - trBase.skills === 17 && declared.length === 1
-      && declared[0]?.plugins?.length === 23 && declared[0]?.plugins?.at(-1)?.id !== 'ppt-studio-scope'
+      && declared[0]?.plugins?.length === 24 && declared[0]?.plugins?.at(-1)?.id !== 'ppt-studio-scope'
       && presetMod.presetDeliveryStatus().isolation === 'profile',
     `增量 tools=${tools - trBase.tools} skills=${skills - trBase.skills}｜行数=${declared[0]?.plugins?.length}｜isolation=${presetMod.presetDeliveryStatus().isolation}`)
 
@@ -2802,8 +2802,8 @@ ok('bundle：已转为公开发布 npm（无 private + publishConfig.access=publ
   // ── 0.1.7 的**真适配**：预设靠"向注册表声明"交付（写目录那条路已被上游删除）────────────
   // 判据分三层：① 真的调到 register 了；② 声明形状对（id/名/序/行数/内容）；③ 双挂载不会声明两次。
   const declDirect = presetMod.presetDeclaration()
-  ok('§40 预设组合：名字/简介/序号取自包内 `agent-presets/ppt/`（23 条 standard 组合行；选择器里显示的就是这些）',
-    declDirect.name === 'PPT 工作室' && declDirect.order === 2 && declDirect.plugins.length === 23
+  ok('§40 预设组合：名字/简介/序号取自包内 `agent-presets/ppt/`（24 条 standard 组合行；选择器里显示的就是这些）',
+    declDirect.name === 'PPT 工作室' && declDirect.order === 2 && declDirect.plugins.length === 24
       && typeof declDirect.description === 'string' && declDirect.description.length > 10,
     `name=${declDirect.name}｜order=${declDirect.order}｜行数=${declDirect.plugins.length}｜desc=${declDirect.description.length} 字`)
   // `!!js` 必须**保真**成 Loader 认的 `{__jsExpr}`：降级成普通字符串会让
@@ -3255,7 +3255,7 @@ ok('npm 发布通道：发布的是**下载下来的 Release 资产**（等 .tgz
 }
 
 // ── 56. 兜底增强（2026-09-26，第二轮）：能力探测 + 优先用捆绑 Python ─────────────────────
-// 背景：官方三个 office 技能（`office-docx/pptx/xlsx`）只在桌面端具备，它们假定的运行时
+// 背景：官方 office 技能（0.3.0 起合并为单个 `office`；此前是 `office-docx/pptx/xlsx`）与它们假定的运行时
 // （捆绑 Python + LibreOffice kit）也只在桌面端；于是兜底路径必须**先探测再说话**。
 // 本节钉四件事：① 探测契约与磁盘一致（不编造）；② 候选根的顺序（env > 安装副本 > carrier）；
 // ③ python-pptx 兜底**优先**用捆绑 Python；④ `ppt_state` 把能力与装配状态一次暴露。
@@ -3292,10 +3292,30 @@ ok('npm 发布通道：发布的是**下载下来的 Release 资产**（等 .tgz
   const fakeAll = await capMod.probeOfficeSkills({
     get: (k) => (k === 'skills' ? { get: async () => ({ provider: 'dsh-office', source: 'bundled', content: 'x' }) } : undefined),
   })
-  ok('§56 官方 office 技能探测：服务缺失 ⇒ available=false（带原因）；三本都在 ⇒ available=true',
-    fakeNone.available === false && typeof fakeNone.reason === 'string' && fakeNone.found.length === 0
-      && fakeAll.available === true && fakeAll.found.length === 3,
+  ok('§56 官方 office 技能探测：服务缺失 ⇒ available=false（带原因）；`office` 在 ⇒ available=true（0.3.0 单技能）',
+    capMod.OFFICE_SKILL_NAMES.length === 1 && capMod.OFFICE_SKILL_NAMES[0] === 'office'
+      && fakeNone.available === false && typeof fakeNone.reason === 'string' && fakeNone.found.length === 0
+      && fakeAll.available === true && fakeAll.found.length === 1 && fakeAll.found[0] === 'office',
     `无服务=${fakeNone.available}（${String(fakeNone.reason).slice(0, 24)}）｜齐全=${fakeAll.available}（${fakeAll.found.join(',')}）`)
+  // 0.3.0 契约（v0.2.3-alpha.2 tool-registry-roots + ToolDefinition）：每个工具必须声明 output{schema,render}，
+  // 否则 ctx.tools.register() 直接 TypeError ⇒ 22 个工具全部消失。这里用假 ctx 真实注册一遍。
+  {
+    const { registerTools: regT56 } = await import('../lib/tools.js')
+    const { statusToolFor } = await import('../lib/index.js')
+    const defs = new Map()
+    const tctx = {
+      tools: { register: (d) => { defs.set(d.name, d); return () => {} } },
+      get: () => undefined,
+      effect: (fn) => { const u = fn(); return typeof u === 'function' ? u : () => {} },
+      logger: () => ({ info() {}, warn() {} }),
+      on: () => {},
+    }
+    try { regT56(tctx) } catch (e) { defs.set('__registerThrew', { name: String(e?.message ?? e) }) }
+    try { statusToolFor(tctx) } catch (e) { defs.set('__statusThrew', { name: String(e?.message ?? e) }) }
+    const missingOutput = [...defs.values()].filter((d) => !d.output || typeof d.output.render !== 'function' || d.output.schema === undefined)
+    ok('§56 0.3 工具契约：22 个 ppt_* 工具全部声明 output { schema, render }（0.3.0 起注册强制；缺了会全部注册失败）',
+      defs.size === 22 && missingOutput.length === 0, `defs=${defs.size}｜不合格=${missingOutput.map((d) => d.name).join(',') || '无'}`)
+  }
   // resources 上溯：桌面端里插件可能跑在深层子进程 node 中 ⇒ 必须能从任意深度找回 `<install>/resources`。
   // 用一棵合成目录树验证（与真实安装无关，机器无关）。
   const synth = join(smokeDir, '.tmp-resources-probe')
@@ -3322,7 +3342,7 @@ ok('npm 发布通道：发布的是**下载下来的 Release 资产**（等 .tgz
     await mk(join(npmRoot, 'node_modules', '@deepseek-ai', 'libreoffice-kit', 'lib'))
     await writeFile(join(npmRoot, 'node_modules', '@deepseek-ai', 'libreoffice-kit', 'lib', 'cli.js'), '// kit', 'utf8')
     const npmAssets = join(npmRoot, 'node_modules', '@deepseek-ai', 'dsh-skill-office', 'assets')
-    await mk(join(npmAssets, 'office-pptx'))
+    await mk(join(npmAssets, 'office'))
     const prevInstall = process.env.DSH_INSTALL_DIR
     process.env.DSH_INSTALL_DIR = npmRoot
     const kitNpm = capMod.findLibreofficeCli()
