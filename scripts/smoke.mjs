@@ -2707,12 +2707,12 @@ ok('bundle：已转为公开发布 npm（无 private + publishConfig.access=publ
   ok('§40 自定位行：入口文件真实存在（拿不到入口就不追加该行——宁可不隔离，也不加一行注定 broken 的）',
     selfRow !== null && existsSync(fileURLToPath(selfRow.name)), String(selfRow?.name))
 
-  // ── 缺省档（auto）：声明 25 行（24 + 自定位行）→ 预设档实例未出现 ⇒ 自动回落全局 ────────────
+  // ── 缺省档（auto）：声明 28 行（27 + 自定位行）→ 预设档实例未出现 ⇒ 自动回落全局 ────────────
   resetAll()
   indexMod.apply(makeCtx(), { presetIds: ['ppt'] })
   await flush() // 声明走的是异步队列（inject → register），让它落地
-  ok('§40 缺省档：声明 25 行 = 24 条 standard 组合行 + 第 25 行自定位行（"只在预设里可见"靠它）',
-    declared.length === 1 && declared[0]?.plugins?.length === 25 && declared[0]?.plugins?.at(-1)?.id === 'ppt-studio-scope',
+  ok('§40 缺省档：声明 28 行 = 27 条 standard 组合行 + 第 28 行自定位行（"只在预设里可见"靠它）',
+    declared.length === 1 && declared[0]?.plugins?.length === 28 && declared[0]?.plugins?.at(-1)?.id === 'ppt-studio-scope',
     `声明=${declared.length} 次｜行数=${declared[0]?.plugins?.length}｜末行=${declared[0]?.plugins?.at(-1)?.id ?? '(无)'}`)
   ok('§40 缺省档：健康判定期间**不注册**能力面（隔离生效时 profile 档必须零能力面）',
     tools === 0 && cmds === 0 && skills === 0 && listeners === 0,
@@ -2756,14 +2756,14 @@ ok('bundle：已转为公开发布 npm（无 private + publishConfig.access=publ
     typeof globalThis.__pptScopeApplied?.at === 'number' && globalThis.__pptScopeApplied.at > 0,
     JSON.stringify(globalThis.__pptScopeApplied))
 
-  // ── 传统档（scope=profile）：不隔离、能力面全局，声明回到 24 行（不含自定位行）──────────────
+  // ── 传统档（scope=profile）：不隔离、能力面全局，声明回到 27 行（不含自定位行）──────────────
   resetAll()
   const trBase = { tools, skills }
   indexMod.apply(makeCtx(), { scope: 'profile' })
   await grace()
-  ok('§40 传统档：能力面注册在装入层（全局可见），且声明**不含**自定位行（24 行）',
+  ok('§40 传统档：能力面注册在装入层（全局可见），且声明**不含**自定位行（27 行）',
     tools - trBase.tools === 22 && skills - trBase.skills === 17 && declared.length === 1
-      && declared[0]?.plugins?.length === 24 && declared[0]?.plugins?.at(-1)?.id !== 'ppt-studio-scope'
+      && declared[0]?.plugins?.length === 27 && declared[0]?.plugins?.at(-1)?.id !== 'ppt-studio-scope'
       && presetMod.presetDeliveryStatus().isolation === 'profile',
     `增量 tools=${tools - trBase.tools} skills=${skills - trBase.skills}｜行数=${declared[0]?.plugins?.length}｜isolation=${presetMod.presetDeliveryStatus().isolation}`)
 
@@ -2802,8 +2802,8 @@ ok('bundle：已转为公开发布 npm（无 private + publishConfig.access=publ
   // ── 0.1.7 的**真适配**：预设靠"向注册表声明"交付（写目录那条路已被上游删除）────────────
   // 判据分三层：① 真的调到 register 了；② 声明形状对（id/名/序/行数/内容）；③ 双挂载不会声明两次。
   const declDirect = presetMod.presetDeclaration()
-  ok('§40 预设组合：名字/简介/序号取自包内 `agent-presets/ppt/`（24 条 standard 组合行；选择器里显示的就是这些）',
-    declDirect.name === 'PPT 工作室' && declDirect.order === 2 && declDirect.plugins.length === 24
+  ok('§40 预设组合：名字/简介/序号取自包内 `agent-presets/ppt/`（27 条 standard 组合行；选择器里显示的就是这些）',
+    declDirect.name === 'PPT 工作室' && declDirect.order === 2 && declDirect.plugins.length === 27
       && typeof declDirect.description === 'string' && declDirect.description.length > 10,
     `name=${declDirect.name}｜order=${declDirect.order}｜行数=${declDirect.plugins.length}｜desc=${declDirect.description.length} 字`)
   // `!!js` 必须**保真**成 Loader 认的 `{__jsExpr}`：降级成普通字符串会让
@@ -2814,6 +2814,17 @@ ok('bundle：已转为公开发布 npm（无 private + publishConfig.access=publ
   ok('§40 预设组合：`!!js` 表达式保真为 `{__jsExpr}`（降级成字符串 ⇒ Windows 上 pwsh 行会被误停用）',
     bashD?.__jsExpr === "process.platform === 'win32'" && pwshD?.__jsExpr === "process.platform !== 'win32'",
     `bash=${JSON.stringify(bashD)}｜pwsh=${JSON.stringify(pwshD)}`)
+  // 0.4.0-alpha.1（v0.3.0-rc.3 workflow-ralph-removal + rc.4 tool-registry-selector）：standard 把 delegation 组拆回顶层
+  // 并删掉 workflow-ptc/tool-workflow；新增 progress-updates；tool-plugin-manager 的 disabled 改为按 profileContext 动态判断。
+  {
+    const ids = declDirect.plugins.map((r) => r.id)
+    const noLegacy = !ids.includes('delegation') && !ids.includes('workflow-ptc') && !ids.includes('tool-workflow') && !ids.includes('tool-ralph')
+    const topRows = ['tool-subagent-control', 'tool-subagent', 'tool-subagent-fork'].every((id) => rowOf(declDirect, id)?.name?.startsWith('@deepseek-ai/dsh-tool-subagent') && rowOf(declDirect, id)?.group !== true)
+    const prog = rowOf(declDirect, 'progress-updates')?.name === '@deepseek-ai/dsh-progress-updates'
+    const mgr = rowOf(declDirect, 'tool-plugin-manager')?.disabled?.__jsExpr === "!ctx.get('profileContext')"
+    ok('§40 0.4.0 预设结构：新增 progress-updates；delegation 组与 workflow/ralph 行已移除，三个 subagent 行回到顶层，plugin-manager 按 profileContext 动态禁用',
+      prog && noLegacy && topRows && mgr, `progress-updates=${prog}｜无旧 delegation/workflow/ralph=${noLegacy}｜subagent 顶层=${topRows}｜mgr=${JSON.stringify(rowOf(declDirect, 'tool-plugin-manager')?.disabled)}`)
+  }
   ok('§40 隔离代码历史：`mountForAgent` 那套"插件自己按 agent 门控"仍不恢复（实现改走预设作用域）',
     indexMod.mountForAgent === undefined, `mountForAgent=${typeof indexMod.mountForAgent}`)
 }

@@ -1,4 +1,4 @@
 {
-  "dsh": "0.3.0-rc.1",
-  "note": "CI install-path 的被测 DSH 版本（唯一事实源）。2026-12-13 适配 0.3.0-rc.1（Node ^24.22.3 || >=26.13.1；standard 预设：tool-fs 无 config、tool-cordis/tool-document 取代 tool-office；ToolDefinition 强制 output；内置 office 单技能；office 工具改名 document_*）。升级 DSH 时：改本文件 + docs/14 的 `dsh-target:` 行 + 适配预设，三处由 npm test 的 check-dsh-target 守卫强制一致。"
+  "dsh": "0.4.0-alpha.1",
+  "note": "CI install-path 的被测 DSH 版本（唯一事实源）。2026-12-25 适配 0.4.0-alpha.1（Node 仍 ^24.22.3 || >=26.13.1；standard 预设：新增 progress-updates、delegation 组拆回顶层三个 subagent 行、移除 workflow-ptc/tool-workflow（workflow/ralph 已退役）、tool-plugin-manager disabled 改为 !ctx.get(profileContext)；0.4 移除 agent-tool-presentation 选择器，profile 直接挂原生/PTC 根注册表）。升级 DSH 时：改本文件 + docs/14 的 `dsh-target:` 行 + 适配预设，三处由 npm test 的 check-dsh-target 守卫强制一致。"
 }

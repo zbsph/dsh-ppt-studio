@@ -137,7 +137,11 @@ export async function measureLayout(dir, { edge } = {}) {
           await mkdir(profile, { recursive: true })
           const url = 'file:///' + probe.replace(/\\/g, '/')
           const dom = await new Promise((resolve, reject) => {
+            // 2026-12-25（Edge 159.0.4402.78 实测）：新版 Edge 在 Windows 上会做 compat-layer 重启动
+            // （首个进程立刻 exit 0，真正干活的子进程把 stdout 带走了 ⇒ dump-dom 恒空、截图也会抢跑）。
+            // 显式带上内部开关跳过这次重启动，进程才原地跑完并保留 stdio 管道。未知此开关的旧版/Chrome 会忽略它。
             const child = spawn(browser, ['--headless=new', '--disable-gpu', '--no-first-run', '--hide-scrollbars',
+              '--edge-skip-compat-layer-relaunch',
               '--dump-dom', '--virtual-time-budget=2500', `--user-data-dir=${profile}`,
               `--window-size=${ctx.size.width},${ctx.size.height}`, url], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
             let outBuf = ''

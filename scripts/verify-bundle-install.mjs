@@ -18,7 +18,7 @@
  *   node scripts/verify-bundle-install.mjs <tgz 路径>       # 用指定 tgz
  *   node scripts/verify-bundle-install.mjs <https://…tgz>   # **验"用户会敲的那条命令"**（GitHub 资产 URL）
  */
-import { join, dirname } from 'node:path'
+import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFileSync, existsSync, mkdirSync, rmSync, cpSync, appendFileSync, readdirSync, writeFileSync, lstatSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
@@ -263,18 +263,31 @@ try {
  * 用错基准会对别的行误报 broken（假红）或漏报（假绿），所以这里按包目录精确定位。
  */
 function findPresetMountBase() {
+  // 候选根：① $DSH_BIN 所在安装（隔离前缀/hoisted：dsh-web-app 可能是 @deepseek-ai 下的兄弟包）；
+  // ② npm root -g（嵌套或 hoisted 两种布局：<g>/@deepseek-ai/dsh/node_modules/... 或 <g>/@deepseek-ai/dsh-web-app）；
+  // ③ 旧路径兜底（APPDATA 下的全局 npm）。2026-12-25：旧实现只认嵌套布局，隔离前缀（hoisted）时误回落到旧全局 0.3。
   const rel = join('node_modules', '@deepseek-ai', 'dsh-web-app', 'package.json')
   const roots = []
+  if (process.env.DSH_BIN) roots.push(resolve(dirname(process.env.DSH_BIN), '..'))
   try {
     const r = run('npm', ['root', '-g'])
-    if (r.status === 0 && r.stdout) roots.push(join(r.stdout.trim(), '@deepseek-ai', 'dsh'))
+    if (r.status === 0 && r.stdout) {
+      const g = r.stdout.trim()
+      roots.push(join(g, '@deepseek-ai', 'dsh'))
+      roots.push(g)
+    }
   } catch { /* npm 不可用 */ }
   for (const k of ['APPDATA', 'LOCALAPPDATA']) if (process.env[k]) roots.push(join(process.env[k], 'npm', 'node_modules', '@deepseek-ai', 'dsh'))
   roots.push(join(homedir(), 'AppData', 'Roaming', 'npm', 'node_modules', '@deepseek-ai', 'dsh'))
   roots.push('/usr/lib/node_modules/@deepseek-ai/dsh', '/usr/local/lib/node_modules/@deepseek-ai/dsh')
   for (const r of roots) {
-    const dir = dirname(join(r, rel))
-    if (existsSync(join(dir, 'package.json'))) return dir
+    // 嵌套布局：<dsh>/node_modules/@deepseek-ai/dsh-web-app
+    const nested = join(r, rel)
+    if (existsSync(nested)) return dirname(nested)
+    // hoisted 布局：<root>/@deepseek-ai/dsh-web-app 或 <g>/@deepseek-ai/dsh-web-app
+    for (const cand of [join(r, '@deepseek-ai', 'dsh-web-app', 'package.json'), join(dirname(r), 'dsh-web-app', 'package.json')]) {
+      if (existsSync(cand)) return dirname(cand)
+    }
   }
   return null
 }

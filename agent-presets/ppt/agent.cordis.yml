@@ -1,4 +1,4 @@
-# Agent preset «PPT 工作室» —— 以 DSH 0.3.0-rc.1 的 standard 预设体为基准复制，
+# Agent preset «PPT 工作室» —— 以 DSH 0.4.0-alpha.1 的 standard 预设体为基准复制，
 # 唯一有意差异 = persona（PPT 工作室的人格/开工状态）。
 # 该文件由 scripts/check-preset.mjs 与随装 standard 预设逐行比对，漂移即失败。
 - id: persona
@@ -13,6 +13,8 @@
       before showing it. The ppt_* tools, the /ppt commands and the PPT Studio skill manuals are your
       working set — reach for them instead of hand-rolling artifacts.
       If the human's request is clearly unrelated to decks, answer it normally without forcing this workflow.
+- id: progress-updates
+  name: '@deepseek-ai/dsh-progress-updates'
 - id: agent-instructions
   name: '@deepseek-ai/dsh-agent-instructions'
   config:
@@ -84,34 +86,22 @@
         thresholdChars: 8192
         headChars: 4096
         tailChars: 1024
-- id: delegation
-  name: cordis:group
-  group: true
-  isolate:
-    workflowEngine: true
+- id: tool-subagent-control
+  name: '@deepseek-ai/dsh-tool-subagent-control'
   config:
-    - id: tool-subagent-control
-      name: '@deepseek-ai/dsh-tool-subagent-control'
-      config:
-        interrupt: false
-    - id: tool-subagent
-      name: '@deepseek-ai/dsh-tool-subagent'
-      config:
-        provider: spawn
-        toolName: subagent
-        modelSelection: true
-        modelDiscovery: true
-    - id: tool-subagent-fork
-      name: '@deepseek-ai/dsh-tool-subagent'
-      config:
-        provider: fork
-        toolName: subagent_fork
-    - id: workflow-ptc
-      name: '@deepseek-ai/dsh-workflow-ptc'
-      config:
-        provider: spawn
-    - id: tool-workflow
-      name: '@deepseek-ai/dsh-tool-workflow'
+    interrupt: false
+- id: tool-subagent
+  name: '@deepseek-ai/dsh-tool-subagent'
+  config:
+    provider: spawn
+    toolName: subagent
+    modelSelection: true
+    modelDiscovery: true
+- id: tool-subagent-fork
+  name: '@deepseek-ai/dsh-tool-subagent'
+  config:
+    provider: fork
+    toolName: subagent_fork
 - id: tool-ask-user
   name: '@deepseek-ai/dsh-tool-ask-user'
 - id: tool-todo
@@ -131,7 +121,7 @@
   name: '@deepseek-ai/dsh-tool-document'
 - id: tool-plugin-manager
   name: '@deepseek-ai/dsh-plugin-manager/tools'
-  disabled: true
+  disabled: !!js "!ctx.get('profileContext')"
 - id: tool-plugin-market
   name: '@deepseek-ai/dsh-plugin-market/tools'
   disabled: true
