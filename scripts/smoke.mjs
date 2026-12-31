@@ -273,6 +273,75 @@ const routerMod = await import('../lib/router.js')
 ok('快速模式：进入语义（简单做一个 ppt）', routerMod.isQuickIntent('行，简单做一个 ppt 就行') === true)
 ok('快速模式：工作流内上下文（快速改一下这页）', routerMod.isQuickIntent('快速改一下第 3 页', true) === true)
 ok('快速模式：非 ppt 语境不误触（快速浏览报告）', routerMod.isQuickIntent('帮我快速浏览一下这份报告', false) === false)
+// 1.3.0：任务类型路由（主题词不等于任务；必须有源稿/明确动作）
+const routingCases = [
+  ['做一份年度总结PPT', {}, 'from-scratch'],
+  ['帮我做一份年度工作总结', {}, 'from-scratch'],
+  ['写一个优化方案PPT', {}, 'from-scratch'],
+  ['做一个系统优化方案汇报', {}, 'from-scratch'],
+  ['来一份改进建议汇报PPT', {}, 'from-scratch'],
+  ['帮我做一份复盘报告', {}, 'from-scratch'],
+  ['做一份年度总结汇报PPT', {}, 'from-scratch'],
+  ['把这50页总结成10页', {}, 'summarize'],
+  ['帮我总结一下这份PPT', {}, 'summarize'],
+  ['把这份稿复盘一下', {}, 'summarize'],
+  ['提炼一下原稿的要点', {}, 'summarize'],
+  ['把这份文档总结成报告', {}, 'summarize'],
+  ['总结一下我们的项目', { hasSource: true }, 'summarize'],
+  ['改第15页', {}, 'edit'],
+  ['美化这页', {}, 'edit'],
+  ['把标题改成2026', { hasSource: true }, 'edit'],
+  ['优化第3页的排版', {}, 'edit'],
+  ['把这张图换掉', { hasSource: true }, 'edit'],
+  ['修改这个PPT的第2页', {}, 'edit'],
+  ['补两页', { hasSource: true }, 'augment'],
+  ['再补充一个章节', { hasSource: true }, 'augment'],
+  ['在最后加几页', { hasSource: true }, 'augment'],
+  ['给这份稿新增一页', {}, 'augment'],
+  ['帮我补完这份PPT', {}, 'augment'],
+  ['今天天气怎么样', {}, 'from-scratch'],
+  ['为什么报错？', { hasSource: true }, 'from-scratch'],
+]
+for (const [text, opts, expected] of routingCases) {
+  const got = routerMod.detectTaskType(text, opts)
+  ok(`任务路由：${text} → ${expected}`, got === expected, `got=${got}`)
+}
+ok('任务路由动态重判：明确改口才切换（summarize→edit / edit→augment），普通问答不切',
+  routerMod.detectTaskShift('还是改第 3 页吧', 'summarize') === 'edit' &&
+  routerMod.detectTaskShift('再把结论补两页', 'edit') === 'augment' &&
+  routerMod.detectTaskShift('为什么报错？', 'edit') === null &&
+  routerMod.detectTaskShift('做一份新PPT', 'edit') === 'from-scratch')
+// 1.3.0 度量：空白计入换行 + 开括号/引号禁则（旧实现丢空格 ⇒ 英文长段漏估行数）
+const layoutMod = await import('../lib/pptd/layout.js')
+const s10 = { fontSize: 10 }, s16 = { fontSize: 16 }
+const engLong = 'alpha beta gamma delta epsilon zeta eta theta'
+const sumW = (ws) => Math.round(ws.reduce((a, b) => a + b, 0) * 100) / 100
+ok('1.3.0 度量：英文长段 wrapLines 行宽总和 == textWidth（空白计入），行数 ≥ 真实贪心',
+  [120, 140, 160, 200].every((w) => Math.abs(sumW(layoutMod.wrapLines(engLong, s16, w)) - layoutMod.textWidth(engLong, s16)) < 0.01) &&
+  layoutMod.wrapLines(engLong, s16, 140).length === 4 && layoutMod.wrapLines(engLong, s16, 200).length === 3,
+  JSON.stringify([120, 140, 160, 200].map((w) => layoutMod.wrapLines(engLong, s16, w).length)))
+ok('1.3.0 度量：foo bar baz 的换行宽总和 == 含空格 textWidth',
+  Math.abs(sumW(layoutMod.wrapLines('foo bar baz', s10, 140)) - layoutMod.textWidth('foo bar baz', s10)) < 0.01)
+ok('1.3.0 度量：开括号/开引号不落行尾（移到下一行）',
+  JSON.stringify(layoutMod.wrapLines('这是（测试）', s10, 30)) === '[20,40]' &&
+  layoutMod.wrapLines('这是“测试”', s10, 30)[0] === 20,
+  JSON.stringify([layoutMod.wrapLines('这是（测试）', s10, 30), layoutMod.wrapLines('这是“测试”', s10, 30)]))
+// 1.3.0 对比度建议：未显式 color 的默认黑字在深底上也要提示（仍是 suggestion）
+{
+  const fsp = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const cDir = await fsp.mkdtemp(join(tmpdir(), 'ppt-smoke-contrast-'))
+  try {
+    await fsp.mkdir(join(cDir, 'pages'), { recursive: true })
+    await fsp.writeFile(join(cDir, 'deck.yaml'), ['version: 1', 'title: contrast', 'size: [960, 540]', 'theme:', '  colors: {ink: \"#1F2937\"}', '  textStyles:', '    body: {fontSize: 18}', 'pages:', '  - pages/01.yaml', ''].join('\n'))
+    await fsp.writeFile(join(cDir, 'pages', '01.yaml'), ['pageType: content', 'background: \"#0F172A\"', 'elements:', '  - elementId: darkDefaultText', '    elementType: text', '    bounds: [60, 60, 400, 40]', '    content: {text: \"默认黑字在深底\", style: \"$body\"}', '  - elementId: t2', '    elementType: text', '    bounds: [60, 120, 400, 40]', '    content: {text: \"第二段\", style: \"$body\"}', ''].join('\n'))
+    const cCtx = await resolveDeck(cDir)
+    const cV = verifyDeck((await renderDeck(cCtx, {})).layout)
+    ok('1.3.0 对比度建议：深底默认黑字产生 aesthetic-contrast（[·] suggestion，非 ERROR）',
+      /aesthetic-contrast/.test(cV.text) && cV.text.includes('darkDefaultText') && !cV.text.split('\n').some((l) => l.includes('[✗]') && l.includes('contrast')),
+      cV.text.split('\n').filter((l) => l.includes('contrast')).slice(0, 2).join(' | '))
+  } finally { await fsp.rm(cDir, { recursive: true, force: true }) }
+}
 const stateMod = await import('../lib/state.js')
 ok('状态默认：quick=false 且 engine=auto', stateMod.DEFAULT_SESSION().quick === false && stateMod.DEFAULT_SESSION().engine === 'auto')
 
@@ -398,10 +467,12 @@ await (await import('node:fs/promises')).rm(absOut, { recursive: true, force: tr
 // ── 13. v0.3：ppt_schema 速查 + ppt_new 一键样例（B2）─────────────────────
 const scaffoldMod = await import('../lib/scaffold.js')
 ok('v0.3：ppts_schema 速查含 safeArea/expectedOverlaps', scaffoldMod.SCHEMA_REF.includes('safeArea') && scaffoldMod.SCHEMA_REF.includes('expectedOverlaps') && scaffoldMod.SCHEMA_REF.includes('elementType'))
+ok('v1.3.0：SCHEMA_REF 不把 minFontSize:12 写成默认示例（下限只由用户指令决定）', !scaffoldMod.SCHEMA_REF.includes('minFontSize: 12') && !/^\s*minFontSize\s*:\s*\d+/m.test(scaffoldMod.SCHEMA_REF))
 const scafRoot = join(root, 'examples', 'scaffold-smoke')
 await (await import('node:fs/promises')).rm(scafRoot, { recursive: true, force: true })
 const scaf = await scaffoldMod.scaffoldProject(scafRoot, { name: 'demo' })
 ok('v0.3：ppt_new 样例生成 5 文件（含架构页）', scaf.files.length === 5)
+ok('v1.3.0：ppt_new 未给用户字号下限时样例 deck 不设 minFontSize', !/^\s*minFontSize\s*:/m.test(await (await import('node:fs/promises')).readFile(join(scafRoot, 'deck.yaml'), 'utf8')))
 const scafCtx = await resolveDeck(scafRoot)
 const scafR = await renderDeck(scafCtx, {})
 const scafV = verifyDeck(scafR.layout)
@@ -518,6 +589,14 @@ ok('v0.5：内置模板元信息完整（含预览图）', builtins.every((t) =>
 ok('v0.6.2：随包模板每套都自包含（元数据齐 + 有预览图）',
   builtins.length === 4 && builtins.every((t) => t.name && t.style && t.preview),
   builtins.map((t) => `${t.id}:${t.preview ? 'png' : 'MISSING'}`).join(' '))
+{
+  const fsp = await import('node:fs/promises')
+  const decks = await Promise.all(builtins.map((t) => fsp.readFile(join(tplMod.TEMPLATES_DIR, t.id, 'deck.yaml'), 'utf8')))
+  const tplWs0 = await tplMod.templateWorkspace('business-blue')
+  ok('v1.3.0：内置模板 deck.yaml 与工作区不带 minFontSize 默认值（仅用户明确指令才设下限）',
+    decks.every((s) => !/^\s*minFontSize\s*:/m.test(s)) && !/^\s*minFontSize\s*:/m.test(tplWs0.deck),
+    builtins.map((t, i) => `${t.id}:${/^\s*minFontSize\s*:/m.test(decks[i]) ? 'HAS_DEFAULT' : 'ok'}`).join(' '))
+}
 
 // ── 17b. v1.0.6 用户自建模板库：两层目录 + 入库（.pptx）/ 物化 / 删除 ──
 // 用户层目录现在是**整轮隔离**的（见文件顶部：DSH_HOME → `examples/smoke/.tmp-home`），

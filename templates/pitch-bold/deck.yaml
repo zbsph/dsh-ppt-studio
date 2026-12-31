@@ -17,7 +17,6 @@ theme:
     caption: {fontSize: 13, color: "$gray"}
   safeArea: {top: 16, bottom: 16}
   grid: {base: 8}
-  minFontSize: 12
 pages:
   - pages/_cover.yaml
   - pages/_content.yaml

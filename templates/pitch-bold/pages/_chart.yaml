@@ -16,11 +16,11 @@ elements:
   - elementId: bigNumBg
     elementType: shape
     kind: rect
-    bounds: [60, 220, 340, 180]
+    bounds: [60, 220, 400, 180]
     fill: "$orange"
   - elementId: bigNum
     elementType: text
-    bounds: [80, 240, 300, 140]
+    bounds: [80, 240, 360, 140]
     content: {text: "10 倍\n（44pt 大数字）", style: "$title", color: "#FFFFFF", fontSize: 44}
   - elementId: chartEl
     elementType: chart

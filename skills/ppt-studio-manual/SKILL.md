@@ -63,13 +63,13 @@ DSH 上做 PPT 的工作区：说需求 → 四类任务工作流 → 「数字�
 
 ## 4. 质量门禁（答复"为什么还要改"的依据）
 
-- ERROR 必须清零：`unexpected-overlap`（未声明重叠：修布局或补声明）、`content-collision`（文字/表格/图表互压，永远不可声明）、`text-over-text`（文字元素互压：永远错误，不受 role/声明豁免——修布局）、`out-of-page`（超**页面边界**：放映不可见，永远不可声明，必须改布局）、`out-of-safe-area`（超**安全区**但仍在页面内：可声明——有意落在模板页眉页脚带上的 logo/角标加入 `expectedOutOfSafeArea` 即可；与 out-of-page **是两个码**，因为处置完全不同）、`text-overflow`（扩容器/精简文案；缩字下限按用户指令，未给则 max(6pt, 60% 原字号) 保底防荒谬）、`table-overflow`（表格单元格文字按列宽换行后超出表格高度：**扩大表格高度 / 加宽列 / 精简单元格文案**——表格的杠杆是行列尺寸，不是文本框）、`theme-conformance`（strict 档默认开：元素颜色必须 ∈ `theme.colors` 或中性灰）、`measured-overflow`（M2 实测交叉：实测=终审，估算漏报也会报错）、`measured-unpaired`（M2 两档页号对不上：多为旧版 `measured.json` 或测量后又增删了页面——**重新跑一次 `ppt_measure` 即可**；契约破坏会报错而不是静默跳过）。
+- ERROR 必须清零：`unexpected-overlap`（修布局或补声明）、`content-collision`（文字/表格/图表互压，永远不可声明）、`text-over-text`（文字互压：永远错误，不受豁免）、`out-of-page`（超页面边界：永远不可声明）、`out-of-safe-area`（超安全区但在页面内：可声明——logo/角标加入 `expectedOutOfSafeArea`；与 out-of-page 不同码）、`text-overflow`（扩容器/精简文案；缩字下限按用户指令，未给则 max(6pt, 60% 原字号) 保底）、`table-overflow`（单元格换行后超表格高：扩高/加宽列/精简）、`theme-conformance`（strict 默认：颜色须 ∈ `theme.colors` 或中性灰）、`measured-overflow`（实测交叉：估算漏报也报错）、`measured-unpaired`（两档页号不符：**重跑 `ppt_measure`**；契约破坏会报错）。
 - 声明命中显示为 ✓ 预期重叠/✓ 预期出界（确认，不算错误）。
 - 报告里的标记：`[✗]` 错误（进 `门禁：N 个错误` 计数）、`[~]` 警告（进页头"N 警告"，不入门禁）、`[·]` 建议（美学层）。`[⚠]` 不是主清单的警告标记——它只出现在 M2 实测交叉段和其它提示行。
 - `[·]` 建议（美学/对比度/孤字/长句/网格/贴边）**永不是门禁**，但逐条斟酌；`density`/`hotspot`/`near-align` 是 `[~]` 警告（同样不入门禁计数，但先看它们）。
-- 三层审阅节奏：`ppt_verify`（数）→ `ppt_shot`+读图（视）→ `ppt_visual`（Office 真，有条件时）；audit 档禁 autoDeclare、导出自动回读断言 + 自动真渲染。
+- 三层审阅：`ppt_verify`（数）→ `ppt_shot`+读图（视）→ `ppt_visual`（Office 真）；audit 档禁 autoDeclare、导出回读断言 + 有 PowerPoint 时自动 COM 渲染（无则明说，不冒充 Office）。
 - 一键声明：`ppt_verify autoDeclare=true`——只处理警告级；输出附逐对声明清单与意图（说不清意图的对子改布局）。
-- 交付硬闸：`ppt_export` / `ppt_patch` / `ppt_splice` 写盘前自动按最新 deck 重渲 + verify，有 `[✗]` 或缺失媒体会拒绝写出；确需带病输出时显式 `force=true`（醒目标注"未通过门禁"，仅调试稿）。
+- 交付硬闸：export/patch/splice 写盘前重渲+verify，`[✗]`/缺媒体拒写；`ppt_export` 另做 parity/auto-fit/audit 后置校验，仅通过才替换最终文件；非 force 失败时不落最终路径、不覆盖旧稿，坏产物隔离为 `*.UNVERIFIED-*.pptx` 并标不应交付。`force=true` 显式逃生门且醒目标注。成功导出自动写 `<out>.delivery.md` 并附 `present` 交付指引（回合末显示，勿在提问前调用）。
 
 ## 5. 交付路径（按场景）
 
@@ -78,12 +78,12 @@ DSH 上做 PPT 的工作区：说需求 → 四类任务工作流 → 「数字�
 | 从头做 | 模板/定调 → 逐页 → export（缺省 pptd）→ 交付说明 |
 | 快速交付 | `/ppt quick`：≤8 页（用户指定除外）、文本 ≤40 字/块（用户要求可放宽）、跳视觉审阅（交付标注"未经视觉审阅"） |
 | 改整个原稿 | import 全稿 → 逐页改 → export（注意：近似稿整册重渲会伤其余页——若非全部重做，用下一行） |
-| 只改原稿某页 | import → 改该页 → `ppt_splice`（只替换这页进源）→ 可选 `ppt_slice` |
+| 只改原稿某页 | import → 改该页 → `ppt_splice`（只替换这页进源；新 notes 不写入并警告）→ 可选 `ppt_slice` |
 | 贴模板 | `ppt_patch`（模板为底版，文本/表格槽替换） |
 | 加页 | 复制母版去 `_` + 注册 deck.pages，或新写页 |
 | 总结 | import 全稿 → 提炼重排 → export |
 
-交付说明必须含：素材来源、未经视觉审阅项（如有）、修改指引；有具体数字/事实主张的稿子，交付前用 `ppt_crosscheck` 生成**审阅材料包**并按协议做一次内容审阅（**默认独立子代理；用户禁止子代理时改自审并标注**），把逐条判定写进交付说明。
+交付说明含素材来源、未经视觉审阅项（如有）、修改指引；成功导出会自动写 `<out>.delivery.md`（机器事实+未验证项，**不伪称已审阅**），模型补充来源/内容审阅，并在回合末 `present`。有数字/事实主张时，交付前用 `ppt_crosscheck` 生成**审阅材料包**并按协议做一次内容审阅（**默认独立子代理；用户禁止子代理时改自审并标注**）。
 
 ## 6. 常见报错与解法
 

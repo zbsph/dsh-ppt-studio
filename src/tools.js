@@ -33,6 +33,8 @@ import { runLibreOfficeRender, runOfficeStructureCheck } from './office-qa.js'
 import { imageInfo } from './imgmeta.js'
 import { loadProjectDiag, loadSessionDiag } from './state.js'
 import { runExportGate, gateFailureText, forcedExportNote } from './export-gate.js'
+import { resolveExportPath, makeTempExportPath, commitTempExport, quarantineTemp, removeTempExport } from './export-commit.js'
+import { deliveryReportPath, buildDeliveryReport, presentHint, writeDeliveryReport, collectFonts } from './delivery-report.js'
 
 /**
  * 引擎解析（C1 决定，2026-09-04 用户拍板）：
@@ -284,10 +286,10 @@ export function registerTools(ctx) {
             : ''
           return `✓ 已从模板「${w.meta.name ?? chosen}」生成工作区：${dir}${sessionNote}\n`
             + `  - deck.yaml（模板 theme 已就位；themeConformance=strict 模板一致性门禁；顶部 referenceTemplate 记录参考层）\n`
-            + `  - 正式页：${w.formal}（注册进门禁；先跑 ppt_verify autoDeclare=true 声明模板固有有意叠层，剩余错误为模板原文案残留 → 替换内容后自然干净）\n`
+            + `  - 正式页：${w.formal}（注册进门禁；非 audit 档可选用 ppt_verify autoDeclare=true 声明模板固有叠层；audit 档禁用 autoDeclare，须逐对人工声明/修布局；剩余错误为模板原文案残留 → 替换内容后自然干净）\n`
             + `  - 参考母版页（_ 前缀，不注册不进门禁）：${w.refs.length ? w.refs.join('、') : '（无）'}\n`
             + `  - 媒体：${w.mediaCount} 个（已复制）${refLine}${cleanup}\n`
-            + `下一步：读参考层 → ppt_render → ppt_verify（autoDeclare=true）→ 替换正式页文案 → 逐页制作 → ppt_export`
+            + `下一步：读参考层 → ppt_render → ppt_verify（非 audit 可 autoDeclare=true；audit 档人工声明）→ 替换正式页文案 → 逐页制作 → ppt_export`
         }
         const r = await scaffoldProject(dir, { name })
         return `✓ 已生成样例工程：${r.dir}（未指定模板）${sessionNote}\n${r.files.map((f) => `  - ${f}`).join('\n')}\n下一步：ppt_check → ppt_render → ppt_verify（应 0 错误）`
@@ -754,103 +756,152 @@ export function registerTools(ctx) {
     },
     output: markdownResult(),
     async execute({ dir, engine, out, force }, exec) {
+      let tempPath = null
       try {
         const ctx0 = await loadCtx(dir)
         const outName = out ?? 'out.pptx'
-        // 2026-12-31 §7.5：交付硬门禁——旧实现 ppt_export 完全不调用 verify，带 [✗] 的 deck 也照常写盘。
         const gate = await runExportGate(ctx0, dir)
         if (!gate.ok && force !== true) return gateFailureText(gate, { action: '导出' })
         const forcedNote = !gate.ok && force === true ? forcedExportNote(gate) : ''
         const qdE = await qualityOfDiag(exec?.agent, dir)
         const quality = qdE.quality
-        // 引擎：工具参数优先；**缺省时采纳会话/项目档位**（`/ppt engine X` 设的就是它）。
-        // 历史 bug：旧实现只看工具参数 ⇒ `/ppt engine python-pptx` 设完再用 ppt_export（不带参数）
-        // 仍然跑 pptd —— 一个"设了没用"的档位，且报告里的 `引擎` 行还显示用户选的那个。
         const eff = resolveEngine(engine ?? (qdE.engine && qdE.engine !== 'auto' ? qdE.engine : undefined))
         const engineNote = eff.unknown
           ? `\n⚠ 引擎取值 "${eff.unknown}" 未被支持——已按 auto（pptd + 硬失败兜底）处理，**没有静默按你的选择跑**。可用：auto | pptd | python-pptx。`
           : ''
         const audit = blockedByAudit(quality)
+        const hasPowerPoint = findPowerPoint()
+        const finalPath = resolveExportPath(dir, outName)
+        const newTemp = () => { tempPath = makeTempExportPath(finalPath); return tempPath }
+        const riskyPages = (ctx0.pages ?? []).map((p, i) => {
+          const es = p.page.elements ?? []
+          return es.some((e) => ['table', 'chart', 'image'].includes(e.elementType) || e.kind === 'custGeom') ? i + 1 : null
+        }).filter(Boolean)
+        const renderNote = riskyPages.length
+          ? `\nP8 真渲染抽查：建议优先覆盖含 table/chart/image/custGeom 的页 → 第 ${riskyPages.join('、')} 页（每类至少一页；${hasPowerPoint ? 'audit 档导出自动 PowerPoint COM 真渲染' : 'audit 档本机无 PowerPoint：自动真渲染未执行（报告会说明）'}）`
+          : ''
         const withAudit = async (file, extra = '') => {
-          let note = extra + forcedNote
-          // 质量档回落必须写进导出报告（否则用户以为自己在 audit 档，而额外门禁全都没跑）
+          let note = extra
           if (qdE.degraded) {
             note += `\n⚠ **质量档降级**：${qdE.reason}\n本轮按 ${qdE.quality} 处理——audit 档的额外门禁（禁 autoDeclare / 强制视觉审阅 / 导出回读断言）**未生效**。`
           }
-          // v0.8.0：audit 档 + 本机有 Office → 导出后自动 Office 真渲染（成品视觉审核，可 read_image 复核）
-          if (audit && findPowerPoint()) {
+          let officeRender = 'not-run'
+          if (audit && hasPowerPoint) {
             try {
               const visDir = join(dir, 'preview', 'office-render')
               const r = await renderPptxToPng(file, visDir)
-              note += `\nOffice 真渲染审核（audit 档自动）：${r.pages} 页 → ${visDir}\n请逐页 read_image 复核成品观感（无 Office 机器自动跳过此步）。`
+              note += `\nOffice 真渲染审核（audit 档自动，PowerPoint COM）：${r.pages} 页 → ${visDir}\n请逐页 read_image 复核成品观感。`
+              officeRender = 'ok'
             } catch (e) {
               note += `\nOffice 真渲染审核失败（已降级为 HTML 预览+结构断言）：${e?.message ?? e}`
+              officeRender = 'failed'
             }
+          } else if (audit) {
+            note += '\nOffice 真渲染审核：未执行（本机无 PowerPoint COM）。当前版本不会用其他引擎冒充 Office；audit 的视觉审阅请用可用的截图/预览通道，并在交付说明标注“未经 PowerPoint 真渲染复核”。'
+            officeRender = 'skipped'
           }
-          if (!audit) return { text: note, ok: true }
+          if (!audit) return { text: note, ok: true, officeRender }
           const au = await auditExportCheck(ctx0, file, ctx0.minFontSize)
-          return { text: `${note}\n${au.text}`, ok: au.ok }
+          return { text: `${note}\n${au.text}`, ok: au.ok, officeRender }
+        }
+        const emitReport = async ({ artifactPath, status, deliverable, forced, slides, r, au, engineLabel }) => {
+          const reportPath = deliveryReportPath(artifactPath)
+          const info = {
+            status, file: artifactPath, generatedAt: new Date().toISOString(), title: ctx0.deck?.title ?? '',
+            pageCount: slides ?? ctx0.pages.length, size: ctx0.size, engine: engineLabel, quality,
+            qualityDegraded: qdE.degraded, qualityReason: qdE.reason, gate, parity: r?.parity ?? null,
+            autoFit: r?.autoFit ?? [], placeholders: r?.mediaPlaceholders ?? [], riskPages: riskyPages,
+            auditOk: audit ? au.ok : null, officeRender: au.officeRender,
+            fonts: collectFonts(ctx0), forcedSummary: forced ? (gate.ok ? '后置校验未通过' : 'force=true 跳过导出前门禁') : '',
+          }
+          try {
+            await writeDeliveryReport(reportPath, buildDeliveryReport(info))
+            return { path: reportPath, error: null }
+          } catch (e) {
+            return { path: reportPath, error: e?.message ?? String(e) }
+          }
+        }
+        const finish = async ({ r, au, slides, engineLabel, leadNote = '', engineExtraNote = '', tailNote = '' }) => {
+          const parityOk = r?.parity ? r.parity.ok !== false : true
+          const floorHits = (r?.autoFit ?? []).filter((a) => a?.floorHit).length
+          const deliverable = gate.ok && parityOk && floorHits === 0 && au.ok
+          const commitFinal = deliverable || force === true
+          let artifactPath = finalPath
+          let debugPath = null
+          if (commitFinal) {
+            await commitTempExport(tempPath, finalPath)
+            tempPath = null
+            artifactPath = finalPath
+          } else {
+            debugPath = await quarantineTemp(tempPath, finalPath)
+            tempPath = null
+            artifactPath = debugPath
+          }
+          const status = deliverable ? 'deliverable' : (force === true ? 'forced' : 'unverified')
+          const report = await emitReport({ artifactPath, status, deliverable, forced: status === 'forced', slides, r, au, engineLabel })
+          const issues = [!parityOk ? '元素 parity 不一致' : '', floorHits ? `${floorHits} 处缩字到下限仍溢出` : '', !au.ok ? 'audit 回读失败' : ''].filter(Boolean)
+          let prefix
+          if (status === 'deliverable') prefix = '✓ 已导出'
+          else if (status === 'forced') {
+            const why = issues.length ? `后置校验未通过：${issues.join('、')}` : (gate.ok ? '强制模式' : `未通过门禁：${gate.errors.length} 个错误${gate.missing.length ? `、${gate.missing.length} 个缺失媒体` : ''}`)
+            prefix = `⚠ 已强制导出（force=true；${why}）——仅供调试/中间稿，不应交付`
+          } else {
+            prefix = `✗ 未生成最终交付文件：后置校验未通过（${issues.join('、') || '未知'}）；调试稿在 ${debugPath}，不应交付；修复后重试`
+          }
+          const fitLines = (r?.autoFit ?? []).map((a) => `   - ${a.id}: ${a.from}pt → ${a.to}pt${a.floorHit ? '（已到字号下限仍溢出：请扩大容器或精简文案后再交付）' : ''}`)
+          const fit = fitLines.length ? `\n\n⚠ auto-fit 缩放 ${fitLines.length} 处文本：\n${fitLines.join('\n')}` : ''
+          const floorNote = floorHits ? `\n\n✗ ${floorHits} 处达到缩字下限仍溢出（下限 = 用户指令 theme.minFontSize；未设置时为 60% 原字号防荒谬保底）——建议修复后再交付：扩大容器或精简文案。\n  若这些溢出页是导入近似稿的存量问题（位置/换行与原件不一致）而任务只需改某页：考虑 ppt_splice（只替换目标页进原稿，其余页逐字节不动）而非整册重渲。` : ''
+          const chartNote = r?.chartInfos?.length ? `\n\n⚠ 图表数据检查（${r.chartInfos.length} 处）：\n${r.chartInfos.map((w) => `   - ${w}`).join('\n')}` : ''
+          const phNote = r?.mediaPlaceholders?.length ? `\n\n⚠ 缺失媒体 ${r.mediaPlaceholders.length} 个（${r.mediaPlaceholders.join('、')}）已用 1×1 白色占位导出——请替换真实图片或删除页面引用（可重新 ppt_import 提取或人工补图）` : ''
+          const renamedNote = r?.mediaRenamed?.length ? `\n\nℹ 媒体部件改名 ${r.mediaRenamed.length} 个（原因：不同目录同名，或文件名含非 ASCII/空格；PPT 里的图片内容与位置不变，改的只是包内部件名）：\n${r.mediaRenamed.map((x) => `   - ${x}`).join('\n')}` : ''
+          const parityNote = r?.parity
+            ? (r.parity.ok
+              ? `\n✅ 元素 parity 回读：表 ${r.parity.tablesExp}/${r.parity.tablesOut} · 图 ${r.parity.imagesExp}/${r.parity.imagesOut} · 媒体部件 ${r.parity.mediaExp ?? '?'}/${r.parity.mediaOut ?? '?'} · 线方向 ${r.parity.linesExp ?? 0}/${r.parity.linesOut ?? 0} · **文本内容 ${r.parity.textExp ?? 0}/${r.parity.textExp ?? 0}** · 图表图形 ${r.parity.chartShapesExp ?? 0}/${r.parity.chartShapesOut ?? 0}${r.parity.notesExp !== undefined ? ` · 备注 ${r.parity.notesExp}/${r.parity.notesOut}` : ''}`
+              : `\n✗ 元素 parity 不一致：表 期望${r.parity.tablesExp}/实际${r.parity.tablesOut} · 图 期望${r.parity.imagesExp}/实际${r.parity.imagesOut} · 媒体 期望${r.parity.mediaExp ?? '?'}/实际${r.parity.mediaOut ?? '?'} · 线 期望${r.parity.linesExp ?? 0}/实际${r.parity.linesOut ?? 0}/方向错${r.parity.linesWrong ?? 0} · 文本缺 ${(r.parity.textMissing ?? []).slice(0, 3).join('、') || '0'} · 图表图形 ${r.parity.chartShapesExp ?? 0}/${r.parity.chartShapesOut ?? 0}`)
+            : ''
+          const reportNote = report.error ? `\n⚠ 交付说明写入失败（${report.path}）：${report.error}` : `\n交付说明（自动生成）：${report.path}`
+          const hint = presentHint({ deliverable: deliverable && status === 'deliverable', pptxPath: artifactPath, reportPath: report.path })
+          const head = `${leadNote}${prefix}（${engineLabel} 引擎，${slides} 页）：${artifactPath}`
+          const parts = [head, engineExtraNote, fit, phNote, renamedNote, parityNote, renderNote, floorNote, chartNote, officialQaNote(artifactPath, slides), au.text, engineNote, reportNote, tailNote, (forcedNote && status === 'forced' ? forcedNote : ''), hint]
+          return parts.filter((x) => x !== undefined && x !== null && x !== '').join('')
         }
         if (eff.engine === 'python-pptx' && !eff.allowFallback) {
           const py = findPython()
           if (!py.has) return `⚠ python-pptx 引擎不可用（未检测到带 python-pptx 的解释器）：${py.cmd ? '请给它 pip install python-pptx' : '未找到 python 解释器，也没探测到捆绑 Python'}。可改用默认 pptd 引擎。`
-          const r = await runPythonExport(ctx0, outName)
-          const au = await withAudit(r.file)
-          return `${au.ok ? '✓ 已导出' : '✗ 已导出但 audit 回读断言未通过（不建议交付）'}（python-pptx 引擎）：${r.file}\n图表为**原生可编辑图表**（带内嵌数据工作簿；与 pptd 默认通路一致——只有 chart.render=vector 才是不可改数据的矢量拼绘）。${await fallbackNote(ctx0, r, exec?.agent)}${officialQaNote(r.file, ctx0.pages?.length)}${au.text}${engineNote}`
+          const tp = newTemp()
+          const r = await runPythonExport(ctx0, tp)
+          const au = await withAudit(tp)
+          return await finish({
+            r, au, slides: ctx0.pages.length, engineLabel: 'python-pptx',
+            engineExtraNote: '\n图表为**原生可编辑图表**（带内嵌数据工作簿；与 pptd 默认通路一致——只有 chart.render=vector 才是不可改数据的矢量拼绘）。',
+            tailNote: await fallbackNote(ctx0, r, exec?.agent),
+          })
         }
+        let rPptd = null
+        let tpPptd = null
         try {
-          const r = await exportPptx(ctx0, { out: outName, engine: 'pptd' })
-          const fitLines = r.autoFit.map((a) => `   - ${a.id}: ${a.from}pt → ${a.to}pt${a.floorHit ? '（已到字号下限仍溢出：请扩大容器或精简文案后再交付）' : ''}`)
-          const floorHits = r.autoFit.filter((a) => a.floorHit).length
-          const fit = r.autoFit.length
-            ? `\n\n⚠ auto-fit 缩放 ${r.autoFit.length} 处文本：\n${fitLines.join('\n')}`
-            : ''
-          const floorNote = floorHits ? `\n\n✗ ${floorHits} 处达到缩字下限仍溢出（下限 = 用户指令 theme.minFontSize；未设置时为 60% 原字号防荒谬保底）——建议修复后再交付：扩大容器或精简文案。\n  若这些溢出页是导入近似稿的存量问题（位置/换行与原件不一致）而任务只需改某页：考虑 ppt_splice（只替换目标页进原稿，其余页逐字节不动）而非整册重渲。` : ''
-          const chartNote = r.chartInfos?.length
-            ? `\n\n⚠ 图表数据检查（${r.chartInfos.length} 处）：\n${r.chartInfos.map((w) => `   - ${w}`).join('\n')}`
-            : ''
-          const phNote = r.mediaPlaceholders?.length
-            ? `\n\n⚠ 缺失媒体 ${r.mediaPlaceholders.length} 个（${r.mediaPlaceholders.join('、')}）已用 1×1 白色占位导出——请替换真实图片或删除页面引用（可重新 ppt_import 提取或人工补图）`
-            : ''
-          // 媒体部件改名必须可见（2026-09-26）：同名冲突/非 ASCII 名会让包内部件名变化——内容不变，
-          // 但用户至少要能看到"发生过什么"，而不是只看到 parity 数字。
-          const renamedNote = r.mediaRenamed?.length
-            ? `\n\nℹ 媒体部件改名 ${r.mediaRenamed.length} 个（原因：不同目录同名，或文件名含非 ASCII/空格；` +
-              `PPT 里的图片内容与位置不变，改的只是包内部件名）：\n${r.mediaRenamed.map((x) => `   - ${x}`).join('\n')}`
-            : ''
-          const parityNote = r.parity
-            ? (r.parity.ok
-              ? `\n✅ 元素 parity 回读：表 ${r.parity.tablesExp}/${r.parity.tablesOut} · 图 ${r.parity.imagesExp}/${r.parity.imagesOut} · 媒体部件 ${r.parity.mediaExp ?? '?'}/${r.parity.mediaOut ?? '?'} · 线方向 ${r.parity.linesExp ?? 0}/${r.parity.linesOut ?? 0} · **文本内容 ${r.parity.textExp ?? 0}/${r.parity.textExp ?? 0}** · 图表图形 ${r.parity.chartShapesExp ?? 0}/${r.parity.chartShapesOut ?? 0}（均逐条从 OOXML 反推自证） · 结构合法（无 PowerPoint 弃帧类嵌套 xfrm）`
-              : `\n✗ 元素 parity 不一致：表 期望${r.parity.tablesExp}/实际${r.parity.tablesOut} · 图 期望${r.parity.imagesExp}/实际${r.parity.imagesOut} · 媒体 期望${r.parity.mediaExp ?? '?'}/实际${r.parity.mediaOut ?? '?'} · 线 期望${r.parity.linesExp ?? 0}/实际${r.parity.linesOut ?? 0}/方向错${r.parity.linesWrong ?? 0} · 文本缺 ${(r.parity.textMissing ?? []).length} 处${(r.parity.textMissing ?? []).length ? `（${r.parity.textMissing.slice(0, 3).join('；')}${r.parity.textMissing.length > 3 ? '…' : ''}）` : ''} · 图表图形 期望${r.parity.chartShapesExp ?? 0}/实际${r.parity.chartShapesOut ?? 0} · 非法帧 ${r.parity.illegalFrames}——请勿交付，附本输出反馈插件团队`)
-            : ''
-          // P8（测试反馈）：真渲染抽查策略——含复杂元素的页必须覆盖（P1 事故的直接防线）
-          const riskyPages = (ctx0.pages ?? []).map((p, i) => {
-            const es = p.page.elements ?? []
-            return es.some((e) => ['table', 'chart', 'image'].includes(e.elementType) || e.kind === 'custGeom') ? i + 1 : null
-          }).filter(Boolean)
-          const renderNote = riskyPages.length
-            ? `\nP8 真渲染抽查：建议优先覆盖含 table/chart/image/custGeom 的页 → 第 ${riskyPages.join('、')} 页（每类至少一页；audit 档导出自动全页真渲染）`
-            : ''
-          const au = await withAudit(r.file)
-          const parityOk = r.parity ? r.parity.ok !== false : true
-          const transportIssues = [!parityOk ? '元素 parity 不一致' : '', floorHits ? `${floorHits} 处缩字到下限仍溢出` : '', !au.ok ? 'audit 回读失败' : ''].filter(Boolean)
-          const deliverable = gate.ok && parityOk && floorHits === 0 && au.ok
-          const prefix = !gate.ok
-            ? `⚠ 已强制导出（未通过门禁：${gate.errors.length} 个错误${gate.missing.length ? `、${gate.missing.length} 个缺失媒体` : ''}）——仅供调试/中间稿，不应交付`
-            : deliverable
-              ? '✓ 已导出'
-              : `✗ 已导出但交付门禁未通过（${transportIssues.join('、')}）——产物不建议交付，请修复后重新导出`
-          return `${prefix}（pptd 引擎，${r.slides} 页）：${r.file}${fit}${phNote}${renamedNote}${parityNote}${renderNote}${floorNote}${chartNote}${officialQaNote(r.file, r.slides)}${au.text}${engineNote}`
+          tpPptd = newTemp()
+          rPptd = await exportPptx(ctx0, { out: tpPptd, engine: 'pptd' })
         } catch (error) {
-          // 自动回退链（C1 决定）：auto 且 pptd 硬失败 → 有 python-pptx 则兜底并醒目标注降级（绝不静默）
+          await removeTempExport(tempPath)
+          tempPath = null
           if (eff.allowFallback) {
             const py = findPython()
             if (py.has) {
+              const tp = newTemp()
               try {
-                const r2 = await runPythonExport(ctx0, outName)
-                const au2 = await withAudit(r2.file)
-                return `⚠ pptd 引擎失败，已自动降级 python-pptx（其图表为原生可编辑图表 + 内嵌数据工作簿）：${error?.message ?? error}\n${au2.ok ? '✓ 已导出' : '✗ 已导出但 audit 回读断言未通过（不建议交付）'}（python-pptx 兜底）：${r2.file}\n建议排查 pptd 失败原因（见上）或改用质量更高的模式。${await fallbackNote(ctx0, r2, exec?.agent)}${officialQaNote(r2.file, ctx0.pages?.length)}${au2.text}`
+                const r2 = await runPythonExport(ctx0, tp)
+                const au2 = await withAudit(tp)
+                const lead = `⚠ pptd 引擎失败，已自动降级 python-pptx（其图表为原生可编辑图表 + 内嵌数据工作簿）：${error?.message ?? error}\n`
+                const out = await finish({
+                  r: r2, au: au2, slides: ctx0.pages.length, engineLabel: 'python-pptx', leadNote: lead,
+                  engineExtraNote: '\n图表为**原生可编辑图表**（带内嵌数据工作簿；与 pptd 默认通路一致——只有 chart.render=vector 才是不可改数据的矢量拼绘）。',
+                  tailNote: await fallbackNote(ctx0, r2, exec?.agent),
+                })
+                return `${out}\n建议排查 pptd 失败原因（见上）或改用质量更高的模式。`
               } catch (e2) {
+                await removeTempExport(tempPath)
+                tempPath = null
                 return `✗ pptd 失败（${error?.message ?? error}）且 python-pptx 兜底也失败：${e2?.message ?? e2}`
               }
             }
@@ -858,7 +909,11 @@ export function registerTools(ctx) {
           }
           throw error
         }
+        const au = await withAudit(tpPptd)
+        return await finish({ r: rPptd, au, slides: rPptd.slides, engineLabel: 'pptd' })
       } catch (error) {
+        await removeTempExport(tempPath)
+        tempPath = null
         return `✗ 导出失败：\n${errText(error)}`
       }
     },
@@ -888,6 +943,12 @@ export function registerTools(ctx) {
           page: pageNo, sourcePage: args.sourcePage !== undefined ? Number(args.sourcePage) : pageNo,
           out: args.out,
         })
+        const normNotes = (s) => String(s ?? '').replace(/\r\n/g, '\n').trim()
+        const wsNotes = normNotes(ctx0.pages?.[pageNo - 1]?.page?.notes)
+        const srcNotes = normNotes(r.sourceNotes)
+        const notesWarn = wsNotes && wsNotes !== srcNotes
+          ? `  - ⚠ 新讲稿未写入替换页：工作区本页有 notes（${wsNotes.length} 字），但 ppt_splice 保留源页备注（${srcNotes ? `源备注 ${srcNotes.length} 字` : '源页无备注'}）；暂不支持写入新备注，请用整册导出或等后续版本`
+          : ''
         const renamed = r.mediaRenamed?.length
           ? `；同名不同字节改名避让 ${r.mediaRenamed.length} 个（${r.mediaRenamed.map((x) => `${x.from}→${x.to}`).join('、')}）`
           : ''
@@ -896,6 +957,7 @@ export function registerTools(ctx) {
           `  - 目标页：源第 ${r.replaced.sourcePage} 页 ← deck 第 ${r.replaced.deckPage} 页（${r.replaced.slide}）`,
           `  - 其余条目：${r.unchangedCount} 个 SHA256 与源逐字节一致（${r.changed.length ? `变更：${r.changed.join('、')}` : '零非预期变更'}）`,
           `  - 媒体：新增 ${r.mediaAdded} / 同字节复用源同名 ${r.mediaReused}${renamed}；备注关系：${r.notesKept ? '保留' : '（源该页无备注）'}`,
+          notesWarn,
           r.partsAdded > r.mediaAdded ? `  - 随页部件：${r.partsAdded - r.mediaAdded} 个（图表/内嵌工作簿等，按 rels 全量搬运）` : '',
           r.relsClosed === false ? '  - ✗ OPC 关系闭包自检未通过（不应发生，请反馈插件团队）' : '  - OPC 关系闭包：✓ 无悬空引用/部件',
           `  - 源母版/布局/主题：原样保留（横幅/页脚不动）；若需"单页独立版"→ 下一步 ppt_slice source=... page=...`,
@@ -1020,6 +1082,7 @@ export function registerTools(ctx) {
         `任务类型: ${proj.taskType ?? 'unknown'}`,
         `阶段: ${proj.stage ?? '未开始'}`,
         `质量模式: ${proj.quality}`,
+        `引擎: ${proj.engine ?? '（未记录）'}`,
         `暂停点: ${proj.pauseAfter.length ? proj.pauseAfter.join(', ') : '无'}`,
         `页状态: ${Object.keys(proj.pages ?? {}).length ? JSON.stringify(proj.pages) : '无'}`,
       ]

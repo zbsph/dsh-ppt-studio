@@ -196,8 +196,10 @@ export function aestheticSuggestions(page, size, theme) {
     for (const el of els) {
       if (el.kind !== 'text' || !el.text?.length) continue
       if (contrastExempt.has(el.id)) continue // P1-1：已确认承载层深色，豁免
-      const fg = el.style?.color
-      if (typeof fg !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(fg)) continue
+      // 1.3.0：未显式写 color 的文本在预览/导出中按 #000000 落色；对比度建议同样按实际默认前景算，
+      // 否则深底上的默认黑字永远不会被提示（仍是 suggestion，不进 ERROR）。
+      const explicitFg = el.style?.color
+      const fg = (typeof explicitFg === 'string' && /^#[0-9a-fA-F]{6}$/.test(explicitFg)) ? explicitFg : '#000000'
       const cx = el.bounds.x + el.bounds.w / 2
       const cy = el.bounds.y + el.bounds.h / 2
       // A8 修复（反馈二）：载体不再只认"字符串实色 + kind=shape"——渐变/alpha 对象与

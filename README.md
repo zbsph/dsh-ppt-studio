@@ -172,7 +172,7 @@ node D:\plugins\package\scripts\install-desktop.mjs
 
 1. 进入「PPT 工作室」，直接说需求，比如"帮我做一个 10 页的年度总结 PPT"。它会按题材定风格；你也可以点名用内置模板（"用内置模板"），或者把它自己的 ppt 丢给它参考。
 2. 跟着工作流走：澄清需求 → 定大纲 → 定版式 → 逐页制作 → 页审 → 整体审 → 导出。每页做完会自动跑一遍渲染和检查。
-3. 拿交付物：`.pptx` + 中间层工程 + 一份说明（素材来源、没做视觉审阅的部分、怎么改）。对话里会给你一个预览链接，点开就能看。
+3. 拿交付物：`.pptx` + 中间层工程 + 自动生成的 `<out>.delivery.md`（引擎/门禁/parity/字体/未验证项/怎么改——只写机器可证事实与未验证项） + 对话里的交付说明（素材来源、没做视觉审阅的部分）。最终交付时模型会用 `present` 声明交付物（Web 端在回合结束后出现交付卡片/侧栏预览，打不开时回退正文链接）；对话里也会给一个预览链接，点开就能看。
 
 ```text
 /ppt quick           # 快速模式：省 token，页数≤8、文本精简、跳过视觉审阅（交付说明会标注）
@@ -277,9 +277,9 @@ ppt_splice(dir=D:\work, source=<源.pptx>, page=15)   # 整册副本，只变第
 ppt_visual(pptx=<spliced 产物>, pages="15")          # 抽查这页真实观感
 ```
 
-改一页别用"整册重新导出"：近似稿重渲会顺手改坏其他页的观感。`ppt_splice` 只替换目标页，其余条目逐字节不变，它会自己打印 SHA256 校验结果。
+改一页别用"整册重新导出"：近似稿重渲会顺手改坏其他页的观感。`ppt_splice` 只替换目标页，其余条目逐字节不变，它会自己打印 SHA256 校验结果。若工作区该页写了与源页不同的新 `notes:`：当前 `ppt_splice` 保留源页备注、**不会**写入新讲稿，并会明确警告（不要当静默成功）；需要新讲稿请用整册导出。
 
-**交付门禁是硬的**：`ppt_export` / `ppt_patch` / `ppt_splice` 在写盘前自动按最新 deck 重新渲染并运行 `verify`——存在 `[✗]` 错误或缺失媒体时会**拒绝写出**（返回修复清单，不再生成带病文件）。确实需要带病输出调试稿/中间稿时显式传 `force=true`，报告会醒目标注"未通过门禁、不应交付"。`ppt_export` 的 parity 回读、auto-fit 缩字到下限仍溢出、audit 回读断言失败也会把结果判为未通过交付门禁。**auto-fit 不会绕过默认硬门禁**：verify 报 `text-overflow` 的页即使用缩字可救也仍被拦截；确实要输出自动缩字的调试稿请显式传 `force=true`（会醒目标注，并保留 auto-fit/floorHit 报告）。`ppt_splice` 同名但内容不同的媒体会改名避让（不再误复用源包旧图），`ppt_patch` 未匹配的模板槽/deck 元素会列出警告。
+**交付门禁是硬的**：`ppt_export` / `ppt_patch` / `ppt_splice` 在写盘前自动按最新 deck 重新渲染并运行 `verify`——存在 `[✗]` 错误或缺失媒体时会**拒绝写出**（返回修复清单，不再生成带病文件）。`ppt_export` 会把产物先写到同目录临时文件，再对 parity 回读、auto-fit floorHit、audit 回读（audit 档）做后置校验：**只有全部通过才原子替换到请求的最终路径**；若后置校验未通过且未传 `force=true`，**不会生成/覆盖最终路径**（旧好稿保持不变），坏产物改名为 `*.UNVERIFIED-<时间>.pptx` 并在输出中醒目标注“不应交付”。确实需要带病输出调试稿/中间稿时显式传 `force=true`，输出首行会醒目标注"未通过门禁、不应交付"（`force=true` 仍是显式逃生门）。**auto-fit 不会绕过默认硬门禁**：verify 报 `text-overflow` 的页即使用缩字可救也仍被拦截；确实要输出自动缩字的调试稿请显式传 `force=true`（会醒目标注，并保留 auto-fit/floorHit 报告）。成功导出会在同目录自动生成 `<out>.delivery.md`（页数/引擎/门禁/parity/auto-fit/字体/未验证项/修改指引；只写机器可证事实与未验证项），输出末尾附 `present` 交付卡指引（PTC 下 `tools.present`；只在回合末显示，不要在 `ask_user_question` 等待前调用；`present` 不可用时回退正文绝对路径链接）。成功或强制导出分别写对应状态的交付说明；`ppt_splice` 同名但内容不同的媒体会改名避让（不再误复用源包旧图），`ppt_patch` 未匹配的模板槽/deck 元素会列出警告。
 
 ---
 
@@ -479,7 +479,7 @@ ppt_visual                  # Office 真渲染复核（有 Office 时；audit �
 
 **输入链**：`ppt_import`（pptx → 工程 + 参考层）、`ppt_visual`（Office 逐页真渲染）、`ppt_media`（图片尺寸格式）。
 
-**交付链**：`ppt_export`（导出 pptx，默认 pptd 引擎；**交付硬门禁**：`[✗]`/缺失媒体拒绝写出，`force=true` 才可带病输出并醒目标注）、`ppt_patch`（贴模板手术；同样过门禁，未匹配槽会警示）、`ppt_splice`（替换进原稿；按目标页过门禁，同名异字节媒体改名避让）、`ppt_slice`（裁单页）。
+**交付链**：`ppt_export`（导出 pptx，默认 pptd 引擎；**交付硬门禁 + 后置校验**：`[✗]`/缺失媒体拒绝写出；parity/audit 等后置校验失败不落最终路径、旧好稿不被覆盖，坏产物隔离为 `*.UNVERIFIED-*.pptx`；`force=true` 才可带病输出并醒目标注；成功导出自动写 `<out>.delivery.md` 并附 `present` 指引）、`ppt_patch`（贴模板手术；同样过门禁，未匹配槽会警示）、`ppt_splice`（替换进原稿；按目标页过门禁，同名异字节媒体改名避让；工作区新 notes 暂不写入并明确警告）、`ppt_slice`（裁单页）。
 
 **模板链**：`ppt_templates`（清单与预览）、`ppt_template_add`（收纳自己的模板）、`ppt_template_remove`（只删用户模板库里的自建模板；移入回收站可手动恢复）、`ppt_template_styleaudit`（写/看模板的视觉审计缓存；拒绝改写随包模板）。
 
@@ -494,7 +494,7 @@ ppt_visual                  # Office 真渲染复核（有 Office 时；audit �
 ```bash
 node scripts/build.mjs          # 免 tsc：src → lib 复制（纯 ESM JS，源码即产物）
 npm run test:fast               # 【每条改动默认跑】廉价跨切面守卫 + 按改动文件选影响面（实测：只改文档 ≈8s）
-npm test                        # 【批次边界/发版】全量门禁：build + LF 守卫（文本 LF + 二进制魔数）+ smoke（363 断言）+ 预设自检（--self-test）+ 常驻 prompt 成本门禁（≈5.5min）
+npm test                        # 【批次边界/发版】全量门禁：build + LF 守卫（文本 LF + 二进制魔数）+ smoke（397 断言）+ 预设自检（--self-test）+ 常驻 prompt 成本门禁（≈5.5min）
 npm run test:release            # 【发版】全量 + e2e + 隔离矩阵 + 原生图表 + 损失审计 + 安装自证（COM 相关串行、其余并行，本机实测 ≈5.3min）
 npm run test:map:audit          # 防"孤儿分节"：每个 smoke 分节都必须能被影响面选中
 npm run check:eol               # 发行字节守卫：跟踪文本必须全 LF + 跟踪二进制魔数有效（--fix 只修 LF）

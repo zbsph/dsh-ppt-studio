@@ -4,8 +4,8 @@
  * 为什么需要：我们自己的 parity/audit 都是"自己写、自己查"。官方 office 生态带来两件外部工具：
  *   ① `check_office.py`（旧）：ZIP/XML/rels **完整性** + 文本抽取 + `--contains/--count` 断言（只读、不渲染）；
  *   ② LibreOffice kit CLI：**不依赖 Office/COM** 的渲染与转 PDF（`render`/`convert`/`recalculate`）。
- * 但它们在**桌面端/SDK** 才有（web/headless 出厂组合不挂 `dsh-skill-office`，npm 版也没有 Python 分发）
- * ⇒ 所以这里一律"**先探测、探不到就说清原因**"，绝不假装跑过。三个函数都返回
+ * DSH 0.4.1 起 Web bundle 也挂 `office-kit`/`skill-office`；是否可用以运行时探测为准（headless/SDK/旧版可能没有；插件自身不依赖它做核心渲染）
+* ⇒ 所以这里一律"**先探测、探不到就说清原因**"，绝不假装跑过。三个函数都返回
  * `{ available, ok, reason, … }`，调用方据此决定是打一行自证、还是打一行"本部署不可用"。
  *
  * **2026-11-14（DSH 0.2.2-rc.3）上游变更**：`office-skills/` 资源目录与 `check_office.py` 被删除
@@ -62,7 +62,7 @@ export function runOfficeStructureCheck(file, { contains = [], count = 0, timeou
  */
 export function runLibreOfficeRender(file, outDir, { pages = '', dpi = 144, timeoutMs = 300000 } = {}) {
   const cli = findLibreofficeCli()
-  if (cli === null) return { available: false, reason: '本部署没有 LibreOffice kit（桌面端才有：app.asar.unpacked 下的 @deepseek-ai/libreoffice-kit）' }
+  if (cli === null) return { available: false, reason: '本部署未探测到 LibreOffice kit（随宿主安装；当前运行时/包根/桌面 resources 均未找到）' }
   const node = findBundledNode()
   if (node === null) return { available: false, reason: '没有捆绑 Node（kit CLI 需要它作为第一参数）' }
   if (!existsSync(file)) return { available: true, ok: false, reason: `待渲染文件不存在：${file}` }

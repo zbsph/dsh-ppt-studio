@@ -36,7 +36,7 @@
 import { registerTools, defineTool } from './tools.js'
 import { registerCommands } from './commands.js'
 import { loadSession, updateSession } from './state.js'
-import { isPptIntent, isPptOff, isQuickIntent, detectTaskType, workflowSection, PPT_WORKFLOW_SECTION, PPT_WORKFLOW_ORDER } from './router.js'
+import { isPptIntent, isPptOff, isQuickIntent, detectTaskType, detectTaskShift, workflowSection, PPT_WORKFLOW_SECTION, PPT_WORKFLOW_ORDER } from './router.js'
 import { registerPreviewRoute, previewRoot } from './preview-server.js'
 import { userTemplatesDir, templateDirOf } from './templates.js'
 import { dshHome, pptStudioDir } from './home.js'
@@ -173,17 +173,21 @@ function registerRouting(ctx) {
       await updateSession(session.id, (state) => {
         if (state.routing === 'off') return false
         if (state.routing === 'on') { state.workflowActive = true; return }
+        const hasPptxAttach = attachments.some((a) => /\.pptx?$/i.test(a.name ?? a.path ?? a.filename ?? ''))
         // auto：语义判断
         if (!state.workflowActive && isPptIntent(text, attachments)) {
           state.workflowActive = true
-          state.taskType = detectTaskType(text)
+          state.taskType = detectTaskType(text, { hasSource: hasPptxAttach })
           if (isQuickIntent(text)) state.quick = true
-        } else if (state.workflowActive && isPptOff(text) && !attachments.some((a) => /\.pptx?$/i.test(a.name ?? a.path ?? ''))) {
+        } else if (state.workflowActive && isPptOff(text) && !hasPptxAttach) {
           state.workflowActive = false
-        } else if (state.workflowActive && isQuickIntent(text, true)) {
-          state.quick = true
         } else {
-          return false
+          if (!state.workflowActive) return false
+          let changed = false
+          if (isQuickIntent(text, true)) { state.quick = true; changed = true }
+          const nextTask = detectTaskShift(text, state.taskType, { hasSource: true })
+          if (nextTask) { state.taskType = nextTask; changed = true }
+          if (!changed) return false
         }
       })
     } catch { /* 防缺失目录等异常 */ }
