@@ -177,6 +177,13 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
+      - name: Install Python readback deps（native-charts 独立阅读器 python-pptx/openpyxl）
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v python >/dev/null 2>&1; then PY=python; elif command -v py >/dev/null 2>&1; then PY="py -3"; else echo "::error::未找到 Python（verify-native-charts 需要 python-pptx/openpyxl）"; exit 1; fi
+          $PY -m pip install --disable-pip-version-check --no-input python-pptx openpyxl
+
       - name: Release tier（跳过已在 clean-checkout 跑的 core；必需项严格，Office 可选任务缺前置显式 SKIP）
         env:
           DSH_HOME: ${{ runner.temp }}/dsh-ci-release-home
