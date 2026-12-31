@@ -1,7 +1,7 @@
 ---
 name: ppt-studio-diagram-loop
 description: 闭环反馈：环形排布 + 环外折线；斜段属设计意图，用 roleReason 声明；环内连线要顺。
-whenToUse: 闭环、反馈回路（环形排布 + 环外折线）——需要画这类图时加载；先读 skills/ppt-studio-diagram/mechanisms.md
+whenToUse: 闭环、反馈回路（环形排布 + 环外折线）——需要画这类图时加载；先加载 `ppt-studio-diagram` 总纲技能（其 mechanisms.md 在技能 resourceBase 内）
 ---
 # 闭环（loop）· 手画配方
 

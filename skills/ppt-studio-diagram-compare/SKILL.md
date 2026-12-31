@@ -1,7 +1,7 @@
 ---
 name: ppt-studio-diagram-compare
 description: 左右对比：双列容器 + 中缝；两侧要点等宽对齐，用对比标记而不是堆字。
-whenToUse: 左右对比、双栏方案比对——需要画这类图时加载；先读 skills/ppt-studio-diagram/mechanisms.md
+whenToUse: 左右对比、双栏方案比对——需要画这类图时加载；先加载 `ppt-studio-diagram` 总纲技能（其 mechanisms.md 在技能 resourceBase 内）
 ---
 # 左右对比（compare）· 手画配方
 

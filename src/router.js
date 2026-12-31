@@ -19,6 +19,20 @@ const PPT_VERB_RE = /(?:做|制作|生成|创建|撰写|编写|设计|搞|整|�
 /** 名词与动词之间允许的最大间隔（修饰语长度）。 */
 const PPT_INTENT_WINDOW = 32
 
+/** 工作流提示段的稳定名字与排序位置。
+ *  3300 位于宿主 PTC_ONLY(800)/MCP_SERVERS(3100) 之后、TOOLS_SDK(5000) 之前：
+ *  模型先读到工作流规则，再读到自动生成的工具 SDK；同时避免占用宿主已登记的 first-party 顺序。 */
+export const PPT_WORKFLOW_SECTION = 'ppt-workflow'
+export const PPT_WORKFLOW_ORDER = 3300
+
+/** 智能体模式（PTC）调用约定：本预设的基线是 DSH 默认的 `ptc` 预设（run_code + 生成的 TypeScript SDK）。
+ *  `tools.ppt_*` 是 `run_code` 程序内的绑定名；直接调用同名原生工具会被宿主以 UNKNOWN_TOOL 拒绝。 */
+const AGENT_MODE_NOTICE = [
+  '【智能体模式（PTC）调用约定】',
+  '本预设基于 DSH 智能体模式：只有 `run_code` 可直接调用；下文所有 `ppt_*` 工具均指 run_code 程序内的 SDK 绑定 `tools.ppt_*`（例：`inspect(await tools.ppt_schema({}))`），不要直接调用同名工具（会报 UNKNOWN_TOOL）。',
+  '在 run_code 程序里用 `await tools.<name>({...})` 调用；有依赖的步骤按序 await，独立只读调用可 Promise.all；只 `inspect(...)` 需要看的结果，避免把大段输出带回上下文。`/ppt` 仍是可直接使用的斜杠命令。',
+]
+
 export function isPptIntent(text, attachments) {
   const t = text ?? ''
   if (!t && !attachments?.length) return false
@@ -98,20 +112,28 @@ export function isQuickIntent(text, inPptContext = false) {
 
 /** 工作流激活段（注入 assembled.sections）。 */
 export function workflowSection(taskType, cfg) {
+  const templateLine = cfg.template
+    ? `本会话默认模板：${cfg.template}（用户设定，S1/S2 优先；ppt_new 缺省会自动采用它，无需再传 template；template=none 可忽略；用户明确要求始终优先）`
+    : null
   if (cfg.quick) {
     return {
-      name: 'ppt-workflow',
+      name: PPT_WORKFLOW_SECTION,
+      order: PPT_WORKFLOW_ORDER,
+      interpolate: false,
       text: [
         '=== PPT 工作流已激活（dsh-ppt-studio · 快速模式） ===',
         `任务类型：${taskType ?? 'unknown'}（from-scratch 从头 / augment 补完 / edit 修改 / summarize 总结）｜协作 ${cfg.mode}｜引擎 ${cfg.engine}（常见值见下）`,
+        ...(templateLine ? [templateLine] : []),
+        '',
+        ...AGENT_MODE_NOTICE,
         '',
         '【快速模式铁律】（低 token 快交付，质量底线不变）',
         '0. 不熟悉 DSL 语法：先调 ppt_schema；要现成骨架：ppt_new 生成样例再改。',
         '1. S0 最小化：按消息推断，最多一次简短确认（≤1 问）；不 grill、不做多轮讨论。',
-        '2. 版式：用中性三件套骨架（封面/内容/结尾），**不套内置模板**、不做视觉定调；配色与字号按本册主题（按题材定）走，下限以用户指令为准（未给下限不做强制）。',
+        '2. 版式：用中性三件套骨架（封面/内容/结尾），**不套内置模板**（用户通过 /ppt template 显式设定会话默认模板时除外）、不做视觉定调；配色与字号按本册主题（按题材定）走，下限以用户指令为准（未给下限不做强制）。',
         '3. 素材：只使用用户提供或纯色块/图形表达；不做素材搜索、不生成复杂图表（需要时用表格或简单柱形）。',
         '4. 页数：≤8 页（用户指定除外）；每页文本精简（每块 ≤40 字为默认参考，用户要求可放宽）。',
-        '5. 审阅：ppt_render + ppt_verify 必跑——内容互压/出界/文本溢出/预期外重叠（设计意图声明制）必须清零；出界分级同标准模式（超页面不可声明；安全区外有意元素逐项加 expectedOutOfSafeArea）；autoDeclare 后附一句意图说明；跳过截图视觉审阅与美学迭代。',
+        '5. 审阅：ppt_render + ppt_verify 必跑——内容互压/出界/文本溢出/预期外重叠（设计意图声明制）必须清零；出界分级同完整模式（超页面不可声明；安全区外有意元素逐项加 expectedOutOfSafeArea）；autoDeclare 后附一句意图说明；跳过截图视觉审阅与美学迭代。',
         '6. 交付：ppt_export（引擎 auto=pptd）→ 交付说明标注"快速模式：未经视觉审阅"。',
         '7. 引擎：auto 默认 = pptd（自研主引擎；**图表默认原生可编辑**：图表部件 + 内嵌数据工作簿，`chart.render: vector` 可回到矢量拼绘）；python-pptx 仅显式指定或 pptd 失败时使用（其图表同为原生可编辑图表 + 内嵌数据工作簿）。不要自行切换引擎。',
         '8. 用户明确要求始终优先；回到完整模式：/ppt normal。',
@@ -119,11 +141,16 @@ export function workflowSection(taskType, cfg) {
     }
   }
   return {
-    name: 'ppt-workflow',
+    name: PPT_WORKFLOW_SECTION,
+    order: PPT_WORKFLOW_ORDER,
+    interpolate: false,
     text: [
       '=== PPT 制作工作流已激活（dsh-ppt-studio） ===',
       `任务类型：${taskType ?? 'unknown'}（from-scratch 从头 / augment 补完 / edit 修改 / summarize 总结）`,
       `协作模式：${cfg.mode}｜内容忠实度 ${cfg.fidelity}｜审阅 ${cfg.review}｜质量 ${cfg.quality}｜引擎 ${cfg.engine}｜暂停点 ${cfg.pauseAfter.length ? cfg.pauseAfter.join(',') : '无'}（/ppt 可改）`,
+      ...(templateLine ? [templateLine] : []),
+      '',
+      ...AGENT_MODE_NOTICE,
       '',
       '【执行阶段】（按序推进，已完成可跳过，循环至交付）：',
       '  S0 规格澄清 → S1 大纲与素材准备 → S2 视觉定调（样例页）→ S3 逐页制作 → S4 页审循环 → S5 整体审 → S6 导出交付',
@@ -132,6 +159,8 @@ export function workflowSection(taskType, cfg) {
       '  - 语法速查：先调 ppt_schema（deck.yaml/元素/主题 token/声明/安全区速查）；要完整可跑样例：ppt_new 生成示例工程（含 expectedOverlaps 与 safeArea 范本）；回归样例在插件 examples/smoke。',
       '  - 制作手册（内置技能，按需加载；纯增益，不改任何铁律与门禁）：定纲/定版式前加载 `ppt-studio-craft`；页面要放数字与图表时加载 `ppt-studio-data`；写标题与要点时加载 `ppt-studio-copy`。三本只给启发式与反例——**门禁数值一律以 ppt_verify 输出与用户指令为准**；不加载也照常工作。',
       '  - 答疑手册 `ppt-studio-manual`（内置技能）：**只在用户提问时加载**（问用法/写法/报错/交付路径）——**制作开工时不要加载**。制作中只是自己拿不准某个写法/工具语义 → 调 ppt_schema（DSL 权威速查）/ ppt_check / ppt_verify 拿输出，不要靠读手册。',
+      '  - 复杂图（流程图/架构图/时间线等非模板化图形）：先加载 `ppt-studio-diagram` 总纲技能（mechanisms.md 等参考文档在技能 resourceBase 内），再按图型加载对应配方技能；用显式 elements + attach/contains/声明把图拼出来。',
+      '  - 交付硬门禁：ppt_export 导出前自动按最新 deck 重新渲染并 run verify，存在 [✗] 错误或缺失媒体会拒绝写出（返回修复清单）；确需带病输出中间稿/调试稿时显式传 force=true（输出会醒目标注未通过门禁、不应交付）。ppt_patch / ppt_splice 写盘前同样过门禁（对应目标页）。',
       '  - line 元素可省略 bounds（由 points 的 AABB 自动推导，w/h≥1px）。',
       '  - 模板背景带 logo/页眉/页脚带：在 deck.yaml theme.safeArea（或页面级 safeArea）配置上/下/左/右安全边距，verify 会把安全区外的元素判为出界；ppt_render debug=true 会画出安全区参考框。',
       '  - 文本溢出：verify 与导出共用同一保守度量；**字号下限 = 用户指令**——用户给出最小字号（如"不得小于12号"）→ 把该值写入 theme.minFontSize 并严格执行——导出 auto-fit 缩字不得低于它；到下限仍溢出会明确报告（✗），请扩大容器或精简文案；用户未给下限 → 不做强制（auto-fit 仅 60% 原字号保底，绝不升字）。',
@@ -153,7 +182,7 @@ export function workflowSection(taskType, cfg) {
       '10. 引擎：**PPT 制作唯一通道 = pptd**（`deck.yaml` + `pages/*.yaml`；**图表默认原生可编辑**：图表部件 + 内嵌数据工作簿，`chart.render: vector` 可回到矢量拼绘）。pptd 硬失败时自动回退 python-pptx（报告醒目标注降级；其图表同为**原生可编辑图表 + 内嵌数据工作簿**）；python-pptx 仅用户显式指定时使用。**不要**用 python-pptx 或官方 `office-pptx` 技能从零拼版来绕过本工作流的门禁——它们只适合**读取**既有 pptx、或作为上面的兜底（能不能用由 `ppt_state` 的 `capabilities` 如实报告）。除非用户要求，不要自行切换引擎。',
       '11. 质量档 audit（/ppt quality audit，从严门禁）：禁 autoDeclare（工具已拦）；每页必须 ppt_shot + 读图视觉审阅（无读图能力则降级结构 Lint 并在交付说明标注"未经视觉审阅"）；导出报告必须包含并核对 audit 回读断言（页数/尺寸/最小字号 ≥ minFontSize）；有 Office 时导出后自动 **Office 真渲染**（成品视觉审核，逐页 read_image）；交付说明含素材来源与数据脱敏/假设标注。',
       '12. **真渲染抽检铁律（P1 事故教训）**：有 Office 时，真渲染抽查**必须覆盖所有含 table/chart/image/custGeom 的页**（每类至少一页，其余页轮换）——不要只挑"美观重点页"；抽查后逐页 read_image（渲染图已带 1px=1pt 比例标注水印，降低坐标误判）。导出报告会给出建议覆盖页清单（P8 行）。',
-      '13. **改既有 PPT 的两条纪律**：① **就地手术优先**——任务若是"改某几页 / 改一处文字 / 换一张图"，优先 `ppt_splice`（把工作区某一页替换进原稿，**其余页逐字节不变**；用户要"单页独立版"用 `ppt_slice`；要"看起来就是模板原样"用 `ppt_patch`），不要图省事整册重渲。`ppt_import` 会给出**页码/元素级**的"无法保真特性"清单（工程内 `loss-audit.json` + 一行结论），并按 ✓/⚠/ℹ 三档区分：✓ 干净、⚠ 有会丢的可见特性（动画/阴影/超链接/切换/SmartArt/EMF 等）、ℹ 仅主题样式表里的渐变模板未被引用（不影响观感）；**⚠ 命中时"只改某几页"必须走 `ppt_splice`，并在交付说明里写明"整册重渲会丢 <类别 N 处>"**。② **Excel 素材的数字要么重算、要么标注**：从 xlsx 取数时公式的缓存值可能陈旧或缺失；探测到捆绑 LibreOffice kit 就用它的 `recalculate` 重算，做不到时必须在交付说明里写明"公式值未重算（可能陈旧）"，别把旧缓存值当已核对的数据。',
+      '13. **改既有 PPT 的两条纪律**：① **就地手术优先**——任务若是"改某几页 / 改一处文字 / 换一张图"，优先 `ppt_splice`（把工作区某一页替换进原稿，**其余页逐字节不变**；用户要"单页独立版"用 `ppt_slice`；要"看起来就是模板原样"用 `ppt_patch`），不要图省事整册重渲。`ppt_import` 会给出**页码/元素级**的"无法保真特性"清单（工程内 `loss-audit.json` + 一行结论），并按 ✓/⚠/ℹ 三档区分：✓ 干净、⚠ 有会丢的可见特性（动画/阴影/超链接/切换/SmartArt/EMF/原生图表降级/图片填充/表格样式/裁剪/变换/版式装饰等）、ℹ 仅主题样式表里的渐变模板未被引用（不影响观感）；**⚠ 命中时"只改某几页"必须走 `ppt_splice`，并在交付说明里写明"整册重渲会丢 <类别 N 处>"**。② **Excel 素材的数字要么重算、要么标注**：从 xlsx 取数时公式的缓存值可能陈旧或缺失；探测到捆绑 LibreOffice kit 就用它的 `recalculate` 重算，做不到时必须在交付说明里写明"公式值未重算（可能陈旧）"，别把旧缓存值当已核对的数据。',
     ].join('\n'),
   }
 }

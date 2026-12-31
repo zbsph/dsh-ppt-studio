@@ -19,7 +19,8 @@
  * 用法：
  *   node scripts/verify-native-charts.mjs
  *   PPT_STUDIO_RESOURCES_DIR=<install>/resources node scripts/verify-native-charts.mjs   # 指到官方 office 资产
- *   PPT_STUDIO_ALLOW_SKIP_OFFICE=1 …                                                     # 无 COM/官方资产时降级为 SKIP（不计 FAIL）
+ *   PPT_STUDIO_ALLOW_SKIP_OFFICE=1 …                                                     # 无 COM/官方资产时降级为 SKIP（单独 SKIP 计数，不计 PASS）
+ *   node scripts/verify-native-charts.mjs --allow-skip                                   # 同上（仅本地降级；严格模式缺前置=失败）
  *
  * 临时产物全部在系统 TEMP 下的 `pptd-native-chart-verify/`（不往仓库里塞东西）。
  */
@@ -30,7 +31,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { tmpdir } from 'node:os'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const allowSkip = process.env.PPT_STUDIO_ALLOW_SKIP_OFFICE === '1'
+const allowSkip = process.env.PPT_STUDIO_ALLOW_SKIP_OFFICE === '1' || process.argv.includes('--allow-skip')
 
 // 官方 office 资产的定位缝（capabilities.js 的 PPT_STUDIO_RESOURCES_DIR）：脚本自己先探一遍桌面端常见位置，
 // 免得每次都要手写环境变量（探不到就如实报"不可用"，绝不假装跑过）。
@@ -62,10 +63,15 @@ const { findAnyPython } = await import('../lib/capabilities.js')
 // ── 断言脚手架 ─────────────────────────────────────────────────────────────
 let pass = 0
 let fail = 0
+let skip = 0
 const check = (name, ok, detail = '') => {
   if (ok) pass++
   else fail++
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `\n      └─ ${detail}` : ''}`)
+}
+const skipTest = (name, detail = '') => {
+  skip++
+  console.log(`SKIP  ${name}${detail ? `\n      └─ ${detail}` : ''}`)
 }
 const h = (t) => console.log(`\n=== ${t} ===`)
 const trunc = (s, n = 900) => {
@@ -325,7 +331,7 @@ if (rb) {
 h('4. 官方 check_office.py 结构自证（ZIP/XML/rels 完整性 + 页数）')
 const qa = runOfficeStructureCheck(outPptx, { contains: [], count: 4 })
 if (!qa.available) {
-  check('官方 check_office.py 结构自证 pass', allowSkip, `不可用：${qa.reason}${allowSkip ? '（已按 PPT_STUDIO_ALLOW_SKIP_OFFICE=1 降级）' : ''}`)
+  skipTest('官方 check_office.py 结构自证 pass', `不可用：${qa.reason}（SKIP，不计 PASS；严格模式失败）`)
 } else {
   check('官方 check_office.py 结构自证 pass（verdict=pass + count=4）', qa.ok === true && qa.verdict === 'pass', `verdict=${qa.verdict} summary=${JSON.stringify(qa.summary)} reason=${qa.reason}`)
 }
@@ -358,7 +364,7 @@ if (pngFiles.length === 0) {
   }
 }
 if (pngFiles.length === 0) {
-  check('真渲染逐页出图（PowerPoint COM 或 LibreOffice kit）', allowSkip, renderInfo)
+  skipTest('真渲染逐页出图（PowerPoint COM 或 LibreOffice kit）', `${renderInfo}（SKIP，不计 PASS；严格模式失败）`)
 } else {
   check(`真渲染逐页出图（引擎：${renderEngine}）`, pngFiles.length === 4, renderInfo)
   // 像素级确认：按系列色统计渲染图命中像素 —— 挡住"文件能打开但图表是空白/被丢弃"
@@ -401,7 +407,7 @@ h('5b. LibreOffice 兼容性（同一份产物，第二个消费端也能开）'
 {
   const loDir = join(WORK, 'shots-lo')
   const lo = runLibreOfficeRender(outPptx, loDir, { dpi: 96 })
-  if (!lo.available) check('LibreOffice kit 渲染（本部署不可用 ⇒ 跳过，不计 FAIL）', true, lo.reason)
+  if (!lo.available) skipTest('LibreOffice kit 渲染', `${lo.reason}（SKIP，不计 PASS；严格模式失败）`)
   else check('LibreOffice kit 能打开并渲染出 4 页（原生图表部件不破坏兼容性）', lo.ok === true && lo.files.length === 4, `${lo.reason}${lo.missingFonts?.length ? `｜缺字 ${JSON.stringify(lo.missingFonts.slice(0, 3))}` : ''}`)
 }
 
@@ -489,7 +495,7 @@ h('8. 回归：不含图表的工程产物逐部件零变化（对照"原生图�
     }
   }
   if (!extracted) {
-    check(`回归对照：参照提交的 src/ 可取得（尝试 ${refs.join(' → ')}；无 git/无该提交 ⇒ 跳过，不计 FAIL）`, true, '未取得参照，跳过逐部件对照')
+    skipTest(`回归对照：参照提交的 src/ 可取得（尝试 ${refs.join(' → ')}）`, '无 git/无该提交 ⇒ SKIP，未做逐部件对照')
   } else {
     check(`回归对照：参照版本 = ${ref}（整棵 src/ 已取出，相对 import 可解析）`, true, `文件数 = 已复制`)
     // 无图表的工程：文本 / 表格 / 形状 / 连线 / 图片 / 讲稿（覆盖媒体 rId + 讲稿 rId 两条编号路径）
@@ -538,11 +544,14 @@ h('8. 回归：不含图表的工程产物逐部件零变化（对照"原生图�
 
 // ── 汇总 ──────────────────────────────────────────────────────────────────
 h('汇总')
-console.log(`PASS ${pass} / FAIL ${fail}`)
+console.log(`PASS ${pass} / FAIL ${fail} / SKIP ${skip}`)
 console.log(`临时产物：${WORK}（out.pptx 与逐页渲染图可人工复核）`)
-if (fail > 0) {
-  console.log('结论：FAIL（有判据未通过——详见上面的 FAIL 行）')
+const strictSkipFail = skip > 0 && !allowSkip
+if (fail > 0 || strictSkipFail) {
+  console.log(`结论：FAIL（${fail > 0 ? '有判据未通过——详见上面的 FAIL 行' : ''}${fail > 0 && strictSkipFail ? '；' : ''}${strictSkipFail ? `有 ${skip} 项 SKIP 未验证（严格模式；本地确需降级请显式用 --allow-skip / PPT_STUDIO_ALLOW_SKIP_OFFICE=1）` : ''}）`)
   process.exitCode = 1
+} else if (skip > 0) {
+  console.log(`结论：未验证（SKIP ${skip} 项；--allow-skip 本地降级，不计 PASS）`)
 } else {
   console.log('结论：PASS（原生可编辑图表：部件结构 + 数据一致性 + 独立反读 + 真渲染出图 + 负对照全部通过）')
 }

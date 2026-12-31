@@ -62,56 +62,6 @@
 | 平行四边形/chevron 等斜边形状旁边，箭头看着"没接上"（留 ~15px 缝） | `parallelogram` 的路径是 `(0,h)→(x1,0)→(w,0)→(w−x1,h)`，`x1 = adj/100000 × min(w,h)`（默认 adj=25000）⇒ **腰高处可见边比 bbox 内缩 x1/2** | 端点按**轮廓**算：左/右侧各内缩 `x1/2`（118 高时约 15px） |
 | 按轮廓修完反而报 `unexpected-overlap 形状×线` | **门禁按 bbox 判形状** ⇒ 端点进入 bbox 必报重叠 | 这属 bbox×斜边轮廓的**固有偏差**，按纪律 `expectedOverlaps` **显式声明并写明理由**（不是掩盖缺陷）；或改从**上下边**接入（水平边无内缩，最干净） |
 
-| E5 | `node scripts/smoke.mjs` 第二次跑**必然崩溃**（`templates.js:334 目标目录已存在 deck.yaml，拒绝覆盖`） | smoke **非幂等**：它固定用 `examples/smoke/.tmp-home/_ws` 做模板物化目标，跑完不清理 ⇒ 残留 | 复跑前先 `Remove-Item examples\smoke\.tmp-home -Recurse -Force`。另：**"崩"与"断言红"要分清**——崩多为环境/残留，红才是真回归；盲目把崩当成自己的代码问题会浪费整轮 |
+---
 
-**E5 补充（2026-09 实测第二次踩到）**：只清 `.tmp-home` 不够 —— smoke 还会改写多种 fixture
-（`band-smoke / media-smoke / overlap-smoke / scaffold-smoke / v3-smoke / smoke`）。
-实测现象：`✗ 连线：全部 6 条 cxnSp 已导出` + `TypeError: Cannot read properties of undefined (reading 'flipH')`
-（看似"导入导出坏了"，实为**残留副本**）。稳妥配方：
-
-```powershell
-Remove-Item examples\smoke\.tmp-home -Recurse -Force -ErrorAction SilentlyContinue
-git checkout -- examples     # 把被 smoke 改写的跟踪 fixture 恢复原样
-node scripts/smoke.mjs
-```
-
-判据：**同一 HEAD 下上一轮 322/0、这一轮崩溃 ⇒ 先怀疑 fixture，再怀疑代码**（本阶段两次都是 fixture）。
-
-
-
-## F. 流程坑（发版准备期实测，血泪级）
-
-- **F1 清 fixture 只能用 `git checkout -- examples/smoke`** —— 用 `git checkout -- examples` 会连 `examples/hand-drawn/gen/*.cjs` 一起回滚，把刚做的手画/生成器修改一并抹掉（实测损失过一次修复）。
-- **F2 参数化功能必须同时测「缺省路径」** —— `const X = argv[2] || X` 这类自引用（TDZ）会被「只测带参数路径」短路掩盖 ⇒ 缺省路径必崩且躲过全部测试；生成器现由 `check-generators.mjs`（语法级）兜底，运行期覆盖仍未做（见已知限制）。
-- **F3 改基线必须留痕** —— `--capture` 曾整文件覆写导致上次原因丢失；现保留 `history` + 支持 `--reason`，且 `verify-handdrawn` 会**断言** history 与 reason 存在。
-- **F4 破坏性脚本先只读定位、全量断言，再动手** —— 边定位边删 ⇒「定位失败时已删一半」；范式：Phase A 打印现场 + 断言 ⇒ Phase B 执行（异常即 `git reset --hard`）。
-- **F5 多步脚本里每个判据都要单独取退出码** —— 曾在 `check-*` 子检查失败时因 `$LASTEXITCODE` 取到的是别的命令而**误提交**（后经 amend 更正）⇒ 判据不过不提交。
-- **F6 Windows 工具链三坑** —— `npm`/`tar` 是垫片 ⇒ 必须 `execSync`（`execFileSync` 直接 ENOENT）；命令输出带 `\r` ⇒ 精确匹配前先去掉；检查器扫描要排除自身（词表自指）。
-
-## G. 发布通道坑（2026-09-30 实测）
-
-- **G1 推 tag ≠ 发布** ✗ —— `publish.yml` 由 **`release` 事件**触发（OIDC 受信发布）⇒ 只推 `v1.2.1` 不会发；必须创建 GitHub Release。1.2.1 首次就因此静默没发（registry 停在 1.2.0）。
-- **G2 别把本地 `npm publish` 的失败当发布失败** ✗ —— 本机无 npm 凭据（E401）是**设计如此**；发布判据只能是 **registry 现状**（`npm view … version`）。
-- **G3 创建 Release 就等于发布** ✗ —— 未获用户明确指令不得创建 Release；撤回需**删 Release + `gh run cancel`**（本地 pack 的 tag 不会自动发）。
-- **G4 skill 的 frontmatter 是 YAML** ✗ —— 描述里写 `role: decoration` 这类含 **`: `** 的纯量会导致该 skill **静默解析失败**（症状：14 个对、1 个不见）⇒ 描述里用全角「：」或加引号。
-- **G5 用自己的注册器自证** ✓ —— 改完 skill 立刻跑 `bundledSkillNames()`（插件自带扫描器）确认数量与名字，**别等装到用户机器上才发现**。
-
-## H. DSH 升级适配坑（2026-10-17）
-
-- **H1 升级会改标准预设** ✗ —— 0.2.1-rc.2 把 standard 组合行 19→22，且参照位置迁到 `dsh-web-app/presets/standard.patch.yml` 的 `config.plugins`；**0.2.2-rc.3 又改了行内容**（`tool-fs.applyPatch`、`skill-filesystem.customSkillDirs`、`delegation` 删 `tool-subagent-list-agents` 并改子代理配置键、新增 `tool-office`）⇒ 每次升级后**先跑 `check-preset`**，再按新基准重写 `agent-presets/ppt/agent.cordis.yml`（保留 `persona` 有意差异）。旧宿主上未同步的预设会被判 broken（选择器看不到「PPT 工作室」）。
-- **H2 别拿旧清单判版本** ✗ —— `~/.dsh/dsh-runtimes/*/runtime.json` 的 `desktopVersion` 可能是旧的；运行宿主版本看 `app.asar/package.json` + `plugin_manager list_bundles` 的 bundle 版本。
-- **H3 全局 npm CLI 中断安装会坏** ✗ —— 超时/断网会留下残缺树 + `EEXIST` shim，表现为 `Cannot find module ...lib/bin.js`；修法：删 `%APPDATA%\npm\dsh*` 与 `node_modules\@deepseek-ai\dsh` 后**后台**重装；且**不要用 `| tail` 之类的管道去取退出码**。
-- **H4 verify:products 需要导出目录存在** ✗ —— 缺 `ppt-deliverable/手画12+1/` 会在导出阶段 ENOENT；先建目录再跑。
-- **H5 历史生成器会写 skills** ✗ —— `examples/hand-drawn/gen/s3.cjs` 曾直接写 `skills/*`；已加 `ALLOW_HISTORICAL=1` 保护、默认跳过，防误跑覆盖正式 skill。
-
-- **H6 CI 被测的 DSH 版本必须是单源、并与目标端一致** ✗ —— 版本写在 `dsh-target.json`（唯一事实源），CI 用 `node -p` 读它；`docs/14` 的 `dsh-target:` 行与 `dsh.engines.dsh` 下限由 `scripts/check-dsh-target.mjs`（并入 `npm test`）强制一致。历史上曾把手写死版钉在 `0.1.6-alpha.2`，而预设来自 0.2.1 ⇒ 旧 mount base 解析不到新行 ⇒ 安装自证 27/1 假红；另设 `dsh-next-probe.yml` 用 `@next` 周检（只告警、不拦 PR），提前暴露「上游已变、该适配了」。
-
-- **H7 link: ↔ registry 规格切换会留下符号链接残骸** ✗ —— 把本地 `link:` 安装换成 npm 规格时，pnpm 的 `importPackage` 会尝试导入旧链接目标（内含符号链接）⇒ Windows 普通用户报 `ERR_PNPM_EPERM`。修法：删掉 profile 的 `node_modules/dsh-ppt-studio` 链接与 `node_modules/.pnpm/*dsh-ppt-studio*`，再重新安装。
-
-- **H8 prompt 段模板变量越界会在回合开始直接失败** ✗ —— DSH 的 prompt section 按 section 注册变量：`deployment:persona-suffix` 只有 `provider`/`model`。写 `{{cwd}}` 这类未注册变量 ⇒ `unknown prompt variable`，**整轮对话起不来**（静态检查与装配探针都不一定发现）。现由 `check-preset.mjs` 的模板变量守卫在 `npm test` 拦住（白名单 `model`/`provider`）。
-
-- **H11 DSH 0.4.0 再改 standard 预设：delegation 组被拆、workflow/ralph 退役** ✗ —— 0.4.0-alpha.1 的 standard 新增 `progress-updates`；`delegation` 组（`cordis:group` + `isolate.workflowEngine`）拆回顶层 `tool-subagent-control` / `tool-subagent` / `tool-subagent-fork`；`workflow-ptc`、`tool-workflow` 行随 workflow/Ralph 工具移除（v0.3.0-rc.3）；`tool-plugin-manager.disabled` 从 `true` 改为 `!!js "!ctx.get('profileContext')"`；同时 DSH 移除 `@deepseek-ai/dsh-agent-tool-presentation` 选择器（v0.3.0-rc.4）。旧预设 ⇒ broken。升级后照旧先 `check-preset --require` + 真宿主 `verify-preset-scope`；测试用 CLI 需与桌面端同版（`npm view @deepseek-ai/dsh dist-tags`，`alpha` 标签即 0.4.0-alpha.1）。
-
-- **H10 DSH 0.3.0 又改 standard 预设与工具契约** ✗ —— 0.3.0-rc.1 的 standard：`tool-fs` 不再写 `applyPatch` 配置、新增 `tool-cordis`、`tool-office` 被 `tool-document` 取代 ⇒ 旧预设 broken（真宿主 `tool-office … never started`）；同时 `ToolDefinition` 强制 `output { schema, render }`（缺了 22 个工具全部注册失败）、内置 office 合成单 `office` 技能且工具改名 `document_*`、Node 要求 `^24.22.3 || >=26.13.1`。升级后先跑 `check-preset --require` + 真宿主 `verify-preset-scope`，再更新 `engines.dsh`/`engines.node`/`dsh-target.json` 三处。
-
-- **H9 `npm publish` 的 registry 元数据是异步传播的** ✗ —— 发布步会先输出 `Your package is being processed…` 并返回 0，但 `registry.npmjs.org/<pkg>/<version>` 可能数分钟后才可见。**短窗口的"发后自证"会假红**（1.2.3 就是这样：发布成功、自证 5 分钟超时失败）。判据：以 registry 直接 HTTP 可见 + integrity 与本地 tgz 一致为准；自证窗口已放宽到 20 分钟。
+> **维护者说明**：回归 fixture 清理、smoke 复跑、发版与 DSH 升级适配属于仓库维护者在仓库检出内按仓库文档执行的事项；安装后的 npm 包不含 `src/`、`scripts/`、`examples/`，本技能不要求也不应让用户在用户机上执行这些命令。

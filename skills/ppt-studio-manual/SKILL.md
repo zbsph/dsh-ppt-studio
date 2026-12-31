@@ -19,15 +19,19 @@ DSH 上做 PPT 的工作区：说需求 → 四类任务工作流 → 「数字�
 
 **同级还有三本制作手册**（同样按需加载，都不改门禁与铁律）：`ppt-studio-craft`（叙事与版式：页序、结论式标题、按内容量选构图）、`ppt-studio-data`（图表与数据：选型、成品标签补齐、口径与来源）、`ppt-studio-copy`（中文文案：标题/要点写法、成组 AI 味信号、before→after）。本手册管"这个插件怎么用"，那三本管"怎么做好"。
 
+## 1.1 智能体模式（PTC）调用约定
+
+本预设的底座是 DSH 默认的**智能体模式**（`ptc`，PTC 根注册表），不是传统模式（旧标准模式）。模型直接能调的只有 `run_code`；本插件的 22 个工具是 `run_code` 程序里自动生成的 TypeScript SDK 绑定 `tools.ppt_*`（例：`inspect(await tools.ppt_verify({dir: '...'}))`）。直接调用 `ppt_verify` 这类同名工具会被宿主以 `UNKNOWN_TOOL` 拒绝。本手册与工作流中的 `ppt_*` 都指这些 SDK 绑定；`/ppt` 是可直接发送的斜杠命令。工具输出用 `inspect(...)` 查看，只取需要的字段。**工具面板只看到 `run_code` 是正常的，不代表插件没装上。**
+
 ## 2. 用户常见问题速查
 
 | 用户问 | 答 |
 |---|---|
 | "先帮我做个 PPT" | 问一句主题+页数即可（工作流自动进入；"帮我做一个 5 页的产品介绍 PPT"这类带修饰语的说法也认得）；建议先 `ppt_new` 立骨架（**用户没提模板时按题材自己定风格，不要默认套内置模板**） |
-| "工作流怎么没自动进入 / 手册哪儿来的" | 进入靠语义判据（名词+任务动词邻近共现；只提一句 PPT 不激活），也可 `/ppt on` 强制；本手册由插件**内嵌注册**（跟着插件走，PPT 会话内即时生效）。**默认不镜像到 `<dshHome>/skills/`**（2026-09-18 起：那是跨预设可见的文件系统技能根，会让别的预设也看到这 4 本）——要让非 PPT 会话也能查阅，安装时显式加 `--mirror-skills`。确认通道：调 `ppt_state` 看 `manualSkill.visible` |
+| "工作流怎么没自动进入 / 手册哪儿来的" | 进入靠语义判据（名词+任务动词邻近共现；只提一句 PPT 不激活），也可 `/ppt on` 强制；本手册由插件**内嵌注册**（跟着插件走，PPT 会话内即时生效，共 17 本，仅对「PPT 工作室」预设可见）；不再依赖镜像到 `<dshHome>/skills/`。确认通道：调 `ppt_state`（隔离模式下 `manualSkill.visible` 也会按当前 agent 的 scope 正确列出 17 本） |
 | "你想看模板吗" | `ppt_templates` 展示。参考优先级：**用户给的模板/既有 ppt（只参考它，内置不参与）> 用户明确要求时的内置模板 > 按题材自己设计风格（默认路径）**；内置模板只有明显贴合题材时才参考 |
-| "我自己的模板想加进库 / 想删掉某个模板" | 入库：`ppt_template_add pptx=<绝对路径>`（写用户层 `<dshHome>/ppt-studio/templates`，**升级不丢**）；删除：`ppt_template_remove id=<id>`（**只能删自建的**，随包拒删）。`ppt_templates` 分"你的 / 随包的"两段列出。用户自攒的模板视同"用户给的模板"，优先级最高 |
-| "怎么装/怎么升级这个插件" | **一键（推荐）**：`dsh plugin --profile web add <Releases 页面上的资产 URL>`（profile 级，装完即挂载，**不需要 npm 账号**；装完重启 dsh web）。**升级必须换更新的 URL，但不需要先卸载**——资产名 = `版本-构建时间-构建戳`（页面保留历次构建，取**时间最新**那条），同一 URL 覆盖内容后包管理器不会重取（实测）。备选：`node scripts/install.mjs` + 预设行（会话级，带"PPT 工作室"预设）。**别同时用**：会挂两次（插件有防重、不会崩，但按纪律二选一）。排查：`dsh plugin --profile web list` → `dsh --profile web --dump-config` 找 `ppt-studio` 行 → 重启 |
+| "我自己的模板想加进库 / 想删掉某个模板" | 入库：`ppt_template_add pptx=<绝对路径>`（写用户层 `<dshHome>/ppt-studio/templates`，**升级不丢**）；删除：`ppt_template_remove id=<id>`（**只能删自建的**，随包拒删；删除移入 `<dshHome>/ppt-studio/trash/templates/` 可手动移回）。`ppt_templates` 分"你的 / 随包的"两段列出。用户自攒的模板视同"用户给的模板"，优先级最高 |
+| "怎么装/怎么升级这个插件" | **一键（推荐）**：`dsh plugin --profile web add dsh-ppt-studio`（通用写法 `dsh plugin --profile <p> add dsh-ppt-studio`；桌面端在插件管理填包名 `dsh-ppt-studio`）；装完**重启宿主**。归档/离线备选：GitHub Release 的 `.tgz` 资产或仓库 URL；旧 scope 包 `@dsh-external/dsh-ppt-studio` 需先移除。升级再跑一次同名命令。排查：`dsh plugin --profile web list` → `dsh --profile web --dump-config` 找 `ppt-studio` 行。旧版刚发布可能受宿主 pnpm `minimumReleaseAge`（约 12h）影响，用 `.tgz` 或等窗口过去 |
 | "怎么只改原稿第 15 页" | `ppt_import` 读真身 → 改工作区页（verify 清零）→ `ppt_splice`（替换进源，其余页 SHA256 逐字节不变）→ 可选 `ppt_slice` 单页版 → `ppt_visual pages="15"` 抽查 |
 | "为什么报重叠错误，我明明想要这样" | design-intent 声明制：把有意重叠对加入该页 `expectedOverlaps`（流式 `[{pair: [a,b]}]` 或块式 `- pair: [a,b]`，每对一行），重验即 ✓；说不清意图的对子改布局；**内容互压（文字×文字）永远不能声明** |
 | "样式没生效" | 样式键必须在 `content` 内部（元素级 fontSize/color/bold/... 无效，`ppt_check` 现在会直接报错） |
@@ -53,18 +57,19 @@ DSH 上做 PPT 的工作区：说需求 → 四类任务工作流 → 「数字�
 - table：`cols: [列名...]`、`rows: [[..]]`、`header: true|false`。
 - chart：`chart: {type: bar|line|pie, data: {cols: [列名…], rows: [[…]]}, series: [{name,x,y}]（多系列时显式写）, colors}`。
   **`data` 只认 `cols` + `rows` 两件**（写成 `data: [{label, value}]` 会被 schema 直接拒绝）；单列 pairs 兼容（`cols: [分类]` + `rows: [[类, 值]]` 自动补"值"列），**推荐宽表** `cols: [分类, 值]`。
-  chart 里**没有**分类名/数值/单位/图例字段——那些要自己用 `text` 元素补（见 `ppt-studio-data` §2）。
+  chart 默认 `render: native`（原生可编辑图表）：自动画坐标轴/分类名/刻度/图例；饼图默认显示分类+百分比标签，柱/线可用 `labels: true` 显示数值，`legend`/`axes` 可关/换位置。只有 `render: vector` 才不画轴/图例/标签且需自己用 `text` 补。单位没有专门字段，写在标题或文本里（见 `ppt-studio-data` §2）。
 - 页面级：`pageType`、`background`、`safeArea`（页面级覆盖主题）、`notes`（讲稿文本 → **导出为 pptx 备注页**；多行用 `notes: |` 块标量；没有 `notes` 的页不产生任何备注部件）。
 - 声明：`expectedOverlaps: [{pair: [a,b]}]`；出界：`expectedOutOfSafeArea: [idA]`；对比度豁免：`contrastExempt: [id]`；`source: "依据标注"`（作者自述出处，供审阅者核对；**不进成品**，不是机器核实的证据）；`overlapMode: declared|lenient`。
 
 ## 4. 质量门禁（答复"为什么还要改"的依据）
 
-- ERROR 必须清零：`unexpected-overlap`（未声明重叠：修布局或补声明）、`content-collision`（文字/表格/图表互压，永远不可声明）、`out-of-page`（超**页面边界**：放映不可见，永远不可声明，必须改布局）、`out-of-safe-area`（超**安全区**但仍在页面内：可声明——有意落在模板页眉页脚带上的 logo/角标加入 `expectedOutOfSafeArea` 即可；与 out-of-page **是两个码**，因为处置完全不同）、`text-overflow`（扩容器/精简文案；缩字下限按用户指令，未给则 max(6pt, 60% 原字号) 保底防荒谬）、`table-overflow`（表格单元格文字按列宽换行后超出表格高度：**扩大表格高度 / 加宽列 / 精简单元格文案**——表格的杠杆是行列尺寸，不是文本框）、`theme-conformance`（strict 档默认开：元素颜色必须 ∈ `theme.colors` 或中性灰）、`measured-overflow`（M2 实测交叉：实测=终审，估算漏报也会报错）、`measured-unpaired`（M2 两档页号对不上：多为旧版 `measured.json` 或测量后又增删了页面——**重新跑一次 `ppt_measure` 即可**；契约破坏会报错而不是静默跳过）。
+- ERROR 必须清零：`unexpected-overlap`（未声明重叠：修布局或补声明）、`content-collision`（文字/表格/图表互压，永远不可声明）、`text-over-text`（文字元素互压：永远错误，不受 role/声明豁免——修布局）、`out-of-page`（超**页面边界**：放映不可见，永远不可声明，必须改布局）、`out-of-safe-area`（超**安全区**但仍在页面内：可声明——有意落在模板页眉页脚带上的 logo/角标加入 `expectedOutOfSafeArea` 即可；与 out-of-page **是两个码**，因为处置完全不同）、`text-overflow`（扩容器/精简文案；缩字下限按用户指令，未给则 max(6pt, 60% 原字号) 保底防荒谬）、`table-overflow`（表格单元格文字按列宽换行后超出表格高度：**扩大表格高度 / 加宽列 / 精简单元格文案**——表格的杠杆是行列尺寸，不是文本框）、`theme-conformance`（strict 档默认开：元素颜色必须 ∈ `theme.colors` 或中性灰）、`measured-overflow`（M2 实测交叉：实测=终审，估算漏报也会报错）、`measured-unpaired`（M2 两档页号对不上：多为旧版 `measured.json` 或测量后又增删了页面——**重新跑一次 `ppt_measure` 即可**；契约破坏会报错而不是静默跳过）。
 - 声明命中显示为 ✓ 预期重叠/✓ 预期出界（确认，不算错误）。
 - 报告里的标记：`[✗]` 错误（进 `门禁：N 个错误` 计数）、`[~]` 警告（进页头"N 警告"，不入门禁）、`[·]` 建议（美学层）。`[⚠]` 不是主清单的警告标记——它只出现在 M2 实测交叉段和其它提示行。
 - `[·]` 建议（美学/对比度/孤字/长句/网格/贴边）**永不是门禁**，但逐条斟酌；`density`/`hotspot`/`near-align` 是 `[~]` 警告（同样不入门禁计数，但先看它们）。
 - 三层审阅节奏：`ppt_verify`（数）→ `ppt_shot`+读图（视）→ `ppt_visual`（Office 真，有条件时）；audit 档禁 autoDeclare、导出自动回读断言 + 自动真渲染。
-- 一键声明：`ppt_verify autoDeclare=true`——只处理警告级；写入后必须附"声明清单 + 每对一句意图"（说不清意图的对子改布局）。
+- 一键声明：`ppt_verify autoDeclare=true`——只处理警告级；输出附逐对声明清单与意图（说不清意图的对子改布局）。
+- 交付硬闸：`ppt_export` / `ppt_patch` / `ppt_splice` 写盘前自动按最新 deck 重渲 + verify，有 `[✗]` 或缺失媒体会拒绝写出；确需带病输出时显式 `force=true`（醒目标注"未通过门禁"，仅调试稿）。
 
 ## 5. 交付路径（按场景）
 
@@ -89,16 +94,11 @@ DSH 上做 PPT 的工作区：说需求 → 四类任务工作流 → 「数字�
 | `"x" 不是本页元素 id`（声明/豁免类） | 防呆：声明必须指向真实元素（查 elementId 拼写、该页是否注册） |
 | `YAML 解析失败：...` | 常见笔误：flow 项拆行；缩进层面检查 |
 | `theme-conformance 颜色出板` | 颜色加入 theme.colors（或中性灰）；导入工程的全量色板已内置 |
-| `autoDeclare 被禁` | audit 质量档（C2 决定）：切回 standard，或逐对手工声明 |
+| `autoDeclare 被禁` | audit 质量档（C2 决定）：`/ppt quality standard`（或 quick），或逐对手工声明 |
 | `pptd 失败 + python-pptx 兜底失败` | 看新报告的 exit code/stderr；多半是环境（python 缺失/媒体占位）——有媒体缺失会提示 |
 | 预览 404 | 进 PPT 工作室会话（路由随会话挂载注册） |
 | Office 渲染"文件或目录损坏" | 产物经 zip 手术时校验 rels/Content_Types（splice/slice 已自证）；手工改过 OOXML 时用 `ppt_visual` 验证 |
 
-## 7. 开发维护（仅改插件时用）
+## 7. 维护与宿主升级
 
-- 改码：`src/` → `node scripts/build.mjs` → **重启 host**（插件经 agent preset 会话装配；`dev_reload_package` 只覆盖注入器装配包，且注入器 junction 已存在时会指向旧安装根）。
-- 回归：`node scripts/smoke.mjs`（354 断言）→ `node scripts/preflight-1.0.mjs`（发布预检）→ `node scripts/regression-real.mjs`。
-- 跨层验证纪律：**预览层与成品层必须互相验证**——`ppt_render`+`ppt_verify` 只管 HTML/估算层，OOXML 层靠 `ppt_export` 的 parity 自证（表/图/线方向）+ `ppt_visual` 真渲染抽检；只跑单层会漏掉"预览对、成品错"（2026-09-14 连线方向事故）。
-- 文档链：改需求/决策 → docs/01；改机制 → docs/02；每次 → docs/03；验收 → docs/04；发布前 → docs/06。
-- 装配：**默认装法是 npm 包名**（`dsh plugin --profile <p> add dsh-ppt-studio`，profile 级、随 profile 启动装配；**桌面端**在插件管理里填同一个包名 `dsh-ppt-studio`；GitHub Release 的资产 URL 与 `scripts/install*.mjs` 是离线/归档备选）。装完**必须重启 host**。排查：`dsh plugin --profile web list` → `dsh --profile web --dump-config` 找 `ppt-studio` 行。preset 插件行只在"离线 junction"场景用，与 bundle 装法**互斥**。
-- 宿主升级（DSH 换版本）：本手册 §开发维护 与 docs/05「宿主升级纪律」——契约逐项 Inspect 核对 + headless 覆盖层真进程验证，别只看单测。
+开发/发布细节见仓库 docs。三层验证纪律：**估算门禁（`ppt_verify`）≠ OOXML 自证（`ppt_export` parity）≠ 真渲染复核（`ppt_visual`）**，交付前按条件逐层过。宿主升级后维护者要重跑 `check-preset`（对照随装 ptc 预设）与真宿主隔离矩阵。

@@ -57,6 +57,12 @@ const CATEGORY_DEFS = [
   { id: 'smartart', label: 'SmartArt', loss: 'SmartArt 图形框架被当作图表降级为文本占位' },
   { id: 'media', label: '不可嵌入媒体', loss: '导出仅内嵌 png/jpeg/jpg/gif/webp：EMF/WMF 等矢量图、音视频、OLE 嵌入对象不会被带入成品' },
   { id: 'gradient', label: '主题/背景渐变', loss: '主题渐变与页面背景渐变被归一为纯色（形状渐变有直通，不计）' },
+  { id: 'chart', label: '原生图表降级', loss: '原生图表被导入为文本占位（导出不会恢复为图表）' },
+  { id: 'picture-fill', label: '图片填充', loss: 'p:sp 的图片填充导入为 image 元素：可见图片保留，但形状轮廓/旋转/裁剪不能完整保留' },
+  { id: 'table', label: '表格样式/结构', loss: '表格合并单元格、列宽不等、单元格样式与表头样式不保留（内容与表头语义尽量保留）' },
+  { id: 'image-crop', label: '图片裁剪', loss: 'a:srcRect 图片裁剪未在 DSL 中建模（按 cover/fill 近似）' },
+  { id: 'transform', label: '旋转/翻转', loss: '图片/表格旋转与形状翻转无法在 DSL 中精确表达' },
+  { id: 'layout', label: '版式/母版装饰', loss: '版式/母版上的非占位符形状不会随内容导入（整册重渲会丢这些装饰）' },
 ]
 
 /** 动画效果节点（timing 下有 ≥1 个才算"有动画"）。 */
@@ -168,6 +174,59 @@ export function auditLoss(parts, opts = {}) {
   let slides = 0
   let shapeGradients = 0 // 形状渐变（有直通，不计；只在 note 里说明）
 
+  const hasTagDeep = (node, tag, depth = 0) => {
+    if (!node || depth > 8) return false
+    if (node.tag === tag) return true
+    return (node.children ?? []).some((c) => hasTagDeep(c, tag, depth + 1))
+  }
+  const nameOfShape = (node) => {
+    const nv = (node.children ?? []).find((c) => /^nv/.test(c.tag))
+    if (!nv) return null
+    const stack = [...(nv.children ?? [])]
+    while (stack.length) {
+      const c = stack.shift()
+      if (c.tag === 'cNvPr') return c.attrs?.name ?? c.attrs?.id ?? null
+      stack.push(...(c.children ?? []))
+    }
+    return null
+  }
+  const DEFAULT_TABLE_STYLE_ID = '{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}' // 与 export-pptx.js TABLE_STYLE_ID 相同：自产默认样式可复现，不算损失
+  const tableReasons = (tbl) => {
+    const reasons = []
+    const nodes = []
+    const collect = (n) => { nodes.push(n); for (const c of n.children ?? []) collect(c) }
+    collect(tbl)
+    if (nodes.some((n) => n.tag === 'tc' && Number(n.attrs?.gridSpan ?? 0) > 1)) reasons.push('merged-colspan')
+    if (nodes.some((n) => n.tag === 'tc' && (Number(n.attrs?.rowSpan ?? 0) > 1 || n.attrs?.hMerge === '1' || n.attrs?.vMerge === '1'))) reasons.push('merged-cells')
+    const widths = nodes.filter((n) => n.tag === 'gridCol').map((n) => Number(n.attrs?.w ?? 0)).filter((n) => Number.isFinite(n) && n > 0)
+    if (widths.length > 1 && new Set(widths).size > 1) reasons.push('column-widths')
+    const borderNoFill = (ln) => {
+      const ch = ln.children ?? []
+      return ch.length === 0 || ch.every((c) => c.tag === 'noFill')
+    }
+    // 自产导出给每个 tcPr 写 lnL..lnB 都是 noFill：只有真实填充/真实描边才算样式损失（防自产回环误报）
+    const hasCellStyle = nodes.some((n) => n.tag === 'tcPr' && (n.children ?? []).some((c) =>
+      ['solidFill', 'gradFill', 'blipFill'].includes(c.tag)
+      || (['lnL', 'lnR', 'lnT', 'lnB'].includes(c.tag) && !borderNoFill(c))))
+    if (hasCellStyle) reasons.push('cell-style')
+    const tblPr = (tbl.children ?? []).find((c) => c.tag === 'tblPr')
+    const styleId = tblPr?.children?.find((c) => c.tag === 'tableStyleId')?.text?.trim()
+    // 默认 GUID 是自产/普通 PowerPoint 表格的共同默认；只有非默认 tableStyleId 才计样式损失
+    if (styleId && styleId !== DEFAULT_TABLE_STYLE_ID) reasons.push('table-style')
+    return [...new Set(reasons)]
+  }
+  // 母版/版式上的非占位符装饰（spTree 直接子形状）不会导入页面内容
+  const layoutDecorations = (tree, name) => {
+    const root = (tree.children ?? []).find((c) => ['sldLayout', 'sldMaster'].includes(c.tag)) ?? tree
+    const spTree = root.children?.find((c) => c.tag === 'cSld')?.children?.find((c) => c.tag === 'spTree')
+    if (!spTree) return
+    for (const c of spTree.children ?? []) {
+      if (!['sp', 'pic', 'graphicFrame', 'cxnSp'].includes(c.tag)) continue
+      if (hasTagDeep(c, 'ph')) continue
+      const el = nameOfShape(c)
+      add('layout', { page: null, part: name, element: el, tag: c.tag, detail: `版式/母版装饰形状${el ? `（${el}）` : ''}（非占位符）不会随导入进入页面` })
+    }
+  }
   const walk = (name, kind, text) => {
     const page = pageOf(name)
     if (kind === 'slide') slides++
@@ -179,6 +238,10 @@ export function auditLoss(parts, opts = {}) {
       for (let i = anc.length - 1; i >= 0; i--) {
         if (SHAPE_TAGS.has(anc[i].tag)) return cnvPrName(anc[i])
       }
+      return null
+    }
+    const nearestShape = () => {
+      for (let i = anc.length - 1; i >= 0; i--) if (SHAPE_TAGS.has(anc[i].tag)) return anc[i]
       return null
     }
     const inTheme = kind === 'theme'
@@ -239,6 +302,59 @@ export function auditLoss(parts, opts = {}) {
           shapeGradients++
         }
       }
+      // ── 原生图表 / 图片填充 / 裁剪 / 变换 / 表格结构（2026-12-31 扩展）──
+      if (tag === 'graphicData' && /\/chart(?:ex)?\b/i.test(node.attrs?.uri ?? '')) {
+        add('chart', { page, part: name, element: elName(), tag, uri: node.attrs?.uri, detail: `原生图表（${String(node.attrs.uri).replace(/^.*\//, '')}）导入为文本占位，导出不恢复` })
+      }
+      if (tag === 'blipFill') {
+        const sh = nearestShape()
+        if (sh?.tag === 'sp') {
+          add('picture-fill', { page, part: name, element: elName(), tag, detail: 'p:sp 的图片填充：导入为 image 元素（可见图片保留，形状轮廓/旋转/裁剪近似）' })
+        }
+      }
+      if (tag === 'srcRect') {
+        const vals = ['l', 't', 'r', 'b'].map((k) => Number(node.attrs?.[k] ?? 0) || 0)
+        const crop = vals.map((v) => Math.abs(v))
+        const sh = nearestShape()
+        // 对称居中裁切（l=r 或 t=b 且另一对为 0）可由 fit:cover 近似复现（含自产导出），不计损失；只有自定义/偏心裁剪计
+        const symmetricCover = vals[0] === vals[2] && vals[1] === vals[3]
+        if (crop.some((v) => v > 0) && !symmetricCover && (sh?.tag === 'pic' || sh?.tag === 'sp')) {
+          add('image-crop', { page, part: name, element: elName(), tag, crop, detail: `图片裁剪 srcRect（l/t/r/b=${crop.join('/')}）未在 DSL 建模` })
+        }
+      }
+      if (tag === 'xfrm') {
+        const sh = nearestShape()
+        const shapeTag = sh?.tag
+        const rot = Number(node.attrs?.rot ?? 0) || 0
+        const flipH = node.attrs?.flipH === '1' || node.attrs?.flipH === 'true'
+        const flipV = node.attrs?.flipV === '1' || node.attrs?.flipV === 'true'
+        const reasons = []
+        if (Math.abs(rot) > 0) {
+          if (shapeTag === 'pic' || shapeTag === 'graphicFrame' || shapeTag === 'cxnSp') reasons.push('rotation')
+          else if (shapeTag === 'grpSp') reasons.push('group-rotation')
+          else if (shapeTag === 'sp') {
+            // sp 旋转本身会保留（shape），但形状内文本被拆成独立 text 元素（无法旋转）⇒ 有任何文字仍算损失
+            let hasText = false
+            const stack = [sh]
+            while (stack.length) {
+              const n = stack.pop()
+              if (n?.tag === 't' && String(n.text ?? '').trim()) { hasText = true; break }
+              for (const c of n?.children ?? []) stack.push(c)
+            }
+            if (hasText) reasons.push('text-in-rotated-shape')
+          }
+        }
+        if ((flipH || flipV) && ['sp', 'pic', 'graphicFrame', 'grpSp'].includes(shapeTag)) reasons.push(shapeTag === 'grpSp' ? 'group-flip' : 'flip')
+        if (reasons.length) {
+          add('transform', { page, part: name, element: elName(), tag, reasons, rot, flipH, flipV, detail: `${shapeTag} 的变换（${reasons.join('+')}${rot ? ` rot=${Math.round(rot / 60000)}°` : ''}）无法在 DSL 中完整表达` })
+        }
+      }
+      if (tag === 'tbl') {
+        const reasons = tableReasons(node)
+        if (reasons.length) {
+          add('table', { page, part: name, element: elName(), tag, reasons, detail: `表格（${reasons.join(' / ')}）样式/结构不保留` })
+        }
+      }
       // ── 主题引用（判"主题渐变是否真的用在**可见页面**上"）──
       // 只看幻灯片/版式/母版：备注页（notes/notesMaster）不参与放映观感，引用它不算"可见损失"
       // （真实 python-pptx 稿就有 "notesSlide 里 fillRef=3 指向主题渐变" 的情形）。
@@ -254,6 +370,31 @@ export function auditLoss(parts, opts = {}) {
       anc.pop()
     }
     visit(tree, false)
+    if ((kind === 'layout' || kind === 'master') && referencedParts.has(name)) layoutDecorations(tree, name)
+  }
+
+  // 被实际 rels 引用的部件集合：多 layout/master 模板里未被任何页面引用的版式不应计入“版式装饰”损失
+  const referencedParts = new Set()
+  for (const [rn, rd] of map) {
+    if (!/_rels\/[^/]+\.rels$/i.test(rn)) continue
+    try {
+      const tree = parseXml(typeof rd === 'string' ? rd : decodeXml(rd))
+      const rels = tree.children.find((c) => c.tag === 'Relationships') ?? tree
+      const base = rn.replace(/_rels\/([^/]+)\.rels$/i, '$1')
+      for (const rel of rels.children ?? []) {
+        if (rel.tag !== 'Relationship' || !rel.attrs?.Target) continue
+        const target = String(rel.attrs.Target)
+        let resolved
+        if (target.startsWith('/')) resolved = target.slice(1)
+        else {
+          const segs = [...base.split('/').slice(0, -1), ...target.split('/')]
+          const out = []
+          for (const s of segs) { if (s === '..') out.pop(); else if (s && s !== '.') out.push(s) }
+          resolved = out.join('/')
+        }
+        referencedParts.add(resolved)
+      }
+    } catch { /* 坏 rels 不影响审计 */ }
   }
 
   for (const [name, data] of map) {
@@ -331,7 +472,7 @@ export function auditLoss(parts, opts = {}) {
     ...(themeRefs.bgRef.length || themeRefs.fillRef.length ? { themeRefs: { bgRef: themeRefs.bgRef, fillRef: themeRefs.fillRef } } : {}),
     note: '判据：动画=非空 p:timing；阴影/发光=含效果子节点的 a:effectLst/a:effectDag 或裸效果节点（空 effectLst 与主题 effectStyleLst 不计）；超链接=a:hlinkClick/a:hlinkHover；切换=p:transition；SmartArt=graphicData@uri 含 /diagram（无引用时包内部件合计 1 处）；不可嵌入媒体=ppt/media 扩展名 ∉ {png,jpeg,jpg,gif,webp}、ppt/embeddings、幻灯片内 OLE/音视频引用；渐变=p:bg 下 a:gradFill（可见）+ 主题 a:gradFill（被 bgRef idx=1001+N / fillRef idx=N 引用者 visible:true，未被引用者 visible:false=样式表模板）；形状渐变直通不计。证据字段：page（1 基，非幻灯片为 null）/part/element/tag/visible。',
     advice: total === 0
-      ? '未发现 DSL 无法保真的特性：整册重渲不额外丢东西（图表降级/未映射形状另有 warnings）。'
+      ? '未发现本审计覆盖的损失项；复杂原稿仍建议对照参考层真渲染确认（未映射形状等另有 warnings）。'
       : visibleTotal === 0
         ? `未发现会丢的可见效果；仅主题样式表含 ${total} 处渐变且未被任何 bgRef/fillRef 引用（不影响页面观感，整册重渲只丢主题标识）。若只需改某几页，仍优先 ppt_splice。`
         : `整册重渲会丢上述 ${visibleTotal} 处可见特性；若只需改某几页 / 改一处文字，优先 ppt_splice（只把工作区目标页替换进原稿，其余页逐字节不变）——动画/阴影/超链接等留在原稿里。`,
@@ -351,7 +492,7 @@ export function auditLossFromBuffer(buf, opts = {}) {
  */
 export function lossAuditLine(report) {
   if (!report || typeof report !== 'object') return ''
-  if (report.clean) return '✓ 损失审计：未发现 DSL 无法保真的特性（动画 / 阴影发光 / 超链接 / 切换 / SmartArt / 不可嵌入媒体 / 主题渐变均为 0）——整册重渲不额外丢东西'
+  if (report.clean) return '✓ 损失审计：未发现本审计覆盖的损失项（动画 / 阴影发光 / 超链接 / 切换 / SmartArt / 不可嵌入媒体 / 主题渐变 / 原生图表 / 图片填充 / 表格样式 / 裁剪 / 变换 / 版式装饰均为 0）——复杂原稿仍建议对照参考层真渲染确认'
   const hit = report.hitSummary ?? []
   const visible = hit.filter((c) => (c.visible ?? c.count) > 0)
   const hiddenCount = hit.reduce((s, c) => s + (c.count - (c.visible ?? c.count)), 0)

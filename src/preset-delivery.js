@@ -209,6 +209,11 @@ export function declareAgentPreset(ctx, config = {}, hooks = {}) {
     STATUS.via = ''
     STATUS.health = 'off'
     STATUS.reason = 'autoPreset=false（配置关闭）'
+    // 早退也必须兑现 onSettled 契约：调用方据此立即回落，而不是空等 3s 兜底超时
+    // 并收到“注册表不可见”的错误原因。
+    try {
+      hooks?.onSettled?.({ ok: false, reason: STATUS.reason, rows: 0, selfRow: false, presetId: PRESET_ID })
+    } catch { /* 回调异常不影响状态返回 */ }
     return presetDeliveryStatus()
   }
 
@@ -251,7 +256,14 @@ export function declareAgentPreset(ctx, config = {}, hooks = {}) {
         return
       }
       try {
-        release = await registry.register(declaration)
+        const disposer = await registry.register(declaration)
+        // 卸载可能发生在 register() 尚未 resolve 的窗口：此时不能置 declared，
+        // 也不能把 disposer 留给永远不会再执行的清理路径——当场注销。
+        if (closed) {
+          try { if (typeof disposer === 'function') await disposer() } catch { /* 已卸载 */ }
+          return
+        }
+        release = disposer
         STATUS.declared = true
         STATUS.via = 'agentPresets.register'
         STATUS.health = 'declared'
@@ -259,6 +271,7 @@ export function declareAgentPreset(ctx, config = {}, hooks = {}) {
         try { loggerOf(ctx)?.info?.(`[ppt-studio] ${STATUS.reason}`) } catch { /* 忽略 */ }
         settle({ ok: true, reason: STATUS.reason, rows: STATUS.rows, selfRow: STATUS.selfRow, presetId: PRESET_ID })
       } catch (e) {
+        if (closed) return
         STATUS.declared = false
         STATUS.via = ''
         STATUS.health = 'failed'
@@ -268,7 +281,7 @@ export function declareAgentPreset(ctx, config = {}, hooks = {}) {
       }
     }).catch((e) => {
       warn(`预设声明队列异常：${String(e?.message ?? e)}`)
-      settle({ ok: false, reason: `预设声明队列异常：${String(e?.message ?? e)}`, presetId: PRESET_ID })
+      if (!closed) settle({ ok: false, reason: `预设声明队列异常：${String(e?.message ?? e)}`, presetId: PRESET_ID })
     })
   }
 
@@ -285,7 +298,17 @@ export function declareAgentPreset(ctx, config = {}, hooks = {}) {
       release = undefined
       STATUS.declared = false
       STATUS.reason = '插件卸载——预设已注销'
-      return dispose === undefined ? queue : Promise.resolve(dispose()).catch(() => {})
+      if (dispose !== undefined) return Promise.resolve(dispose()).catch(() => {})
+      // release 尚未赋值时（register 仍 pending），先等队列跑完；若队列里没来得及
+      // 因 closed 当场注销（例如 register 在 closed 之后才 resolve），这里兜底调用晚到的 disposer。
+      return queue.then(async () => {
+        const late = release
+        release = undefined
+        if (late !== undefined) {
+          try { await late() } catch { /* 幂等 */ }
+          STATUS.declared = false
+        }
+      }).catch(() => {})
     }
   }, 'ppt-studio: agent preset declaration')
 

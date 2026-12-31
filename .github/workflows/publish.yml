@@ -6,9 +6,8 @@ name: Publish to npm
 #   provenance 也会自动生成，无需 `--provenance`。
 #
 # 为什么触发用 `release: published`（而不是 tag push / release created）
-#   本包的发布件（tgz）由本机 `npm run sync` 在**发版之后**才上传到 Release，而 tag/release
-#   都发生在它之前。事件触发时资产往往还不存在 ⇒ 这里用"等资产出现"（最多 15 分钟）把顺序
-#   问题变成可控等待。要补发/重发就用 workflow_dispatch 手动指定 tag。
+#   1.2.9 起 tgz 资产在创建 Release 时随附；也兼容资产在事件之后由本机 `npm run sync` 上传的顺序，
+#   因此这里保留"等资产出现"（最多 15 分钟）把顺序问题变成可控等待。补发/重发用 workflow_dispatch 指定 tag。
 #
 # 为什么下载 Release 资产、而不是在 CI 里重新打包
 #   本仓库的不变量是「registry 里的字节 == GitHub Release 资产的字节」。CI 里重新打包会因
@@ -22,6 +21,9 @@ name: Publish to npm
 #                           E_STAGE_REQUIRED 失败）
 #   npm 保存该配置时**不校验**，字段错只会在首次发布时以 ENEEDAUTH 暴露（官方明文）；
 #   且已建立的连接**不可编辑**，要改只能删除后重建。
+#
+# 2026-12-31 加固：所有输入经 env 注入（不直接插值进 shell）；tag 做 ^v?semver 校验；
+# 发布前解包校验 package/package.json 的 name 与 v{version}==TAG，并做敏感模式/维护命令扫描。
 
 on:
   release:
@@ -45,7 +47,8 @@ jobs:
   publish:
     name: publish (OIDC)
     runs-on: ubuntu-latest # Trusted Publishing 目前只支持云托管 runner（self-hosted 不支持）
-    timeout-minutes: 30
+    # 两段等待：等资产 15 分钟（30×30s）+ 发后自证 20 分钟（40×30s）= 35 分钟，留 5 分钟余量
+    timeout-minutes: 40
     # 本工作流**不 checkout**（只需读 Release 资产）；没有 .git 时 gh 必须靠 GH_REPO 才知道是哪个仓库
     # —— 2026-09-26 预检实测：不设它，第一步 `gh release view` 就报 `fatal: not a git repository`。
     env:
@@ -55,18 +58,23 @@ jobs:
         id: t
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG_INPUT: ${{ inputs.tag }}
+          TAG_RELEASE: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
-          TAG='${{ inputs.tag }}'
-          [ -n "$TAG" ] || TAG='${{ github.event.release.tag_name }}'
+          TAG="${TAG_INPUT:-${TAG_RELEASE:-}}"
           [ -n "$TAG" ] || TAG="$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName')"
           [ -n "$TAG" ] || { echo "::error::无法确定要发布的 tag"; exit 1; }
+          if ! printf '%s' "$TAG" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::非法 tag：[$TAG]（要求 v?semver；仅允许数字/字母/点/连字符，拒绝引号与换行）"
+            exit 1
+          fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "使用 tag：$TAG"
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          node-version: '24'
+          node-version: 24.22.3
           package-manager-cache: false # 发布构建不使用缓存
       # 故意**不给** setup-node 传 registry-url：2026-09-26 预检实测，传了它会额外注入
       #   NPM_CONFIG_USERCONFIG=/…/.npmrc 以及一个名为 NODE_AUTH_TOKEN 的占位凭据，正是会把 OIDC 顶掉的东西。
@@ -79,38 +87,65 @@ jobs:
           v="$(npm -v)"; echo "npm $v"
           node -e 'const v=process.argv[1].split(".").map(Number);if(v[0]<11||(v[0]===11&&v[1]<15)){console.error("npm >= 11.15.0 required, got "+process.argv[1]);process.exit(1)}' "$v"
 
-      - name: 等 Release 资产出现（tgz 由本机 `npm run sync` 在本事件之后上传）
+      - name: 等 Release 资产出现（tgz 随 Release 创建附上，或由本机 npm run sync 随后上传）
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.t.outputs.tag }}
         run: |
           set -uo pipefail
-          TAG='${{ steps.t.outputs.tag }}'
-          for i in $(seq 1 60); do
+          for i in $(seq 1 30); do
             n="$(gh release view "$TAG" --json assets --jq '[.assets[] | select(.name | endswith(".tgz"))] | length')"
             [ -n "$n" ] || n=0
             if [ "$n" -ge 1 ]; then echo "✓ 资产已就绪（第 $i 次探测，共 $n 条 tgz）"; exit 0; fi
-            echo "…等待 .tgz（第 $i/60 次，当前 0 条）"
+            echo "…等待 .tgz（第 $i/30 次，当前 0 条）"
             sleep 30
           done
           echo "::error::15 分钟内没等到 $TAG 的 .tgz 资产（本机 npm run sync 是否失败？）——修好后用 workflow_dispatch 重跑本工作流"
           exit 1
 
-      - name: 取最新那条 tgz（同一 tag 上可能有历次重建，按上传时间取最新——与 README §1.2 同一口径）
+      - name: 取最新那条 tgz 并校验包名/版本与 tag 一致
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.t.outputs.tag }}
         run: |
           set -euo pipefail
-          TAG='${{ steps.t.outputs.tag }}'
           echo "该 Release 的全部资产（创建时间 / 名字 / digest / 大小）："
           gh release view "$TAG" --json assets --jq '.assets[] | "\(.createdAt)  \(.name)  \(.digest)  \(.size)"'
           NAME="$(gh release view "$TAG" --json assets --jq '[.assets[] | select(.name | endswith(".tgz"))] | sort_by(.createdAt) | last | .name')"
           [ -n "$NAME" ] && [ "$NAME" != "null" ] || { echo "::error::该 Release 里没有 .tgz 资产"; exit 1; }
           echo "选中资产：$NAME"
           mkdir -p dist
+          rm -rf dist/extract
           gh release download "$TAG" --pattern "$NAME" --dir dist
           n="$(ls dist/*.tgz | wc -l)"
           [ "$n" = "1" ] || { echo "::error::应下载到恰好 1 个 tgz，实际 $n 个"; exit 1; }
           sha256sum dist/*.tgz | tee dist/SHA256SUMS
+          mkdir -p dist/extract
+          tar -xzf dist/*.tgz -C dist/extract
+          PKG="dist/extract/package"
+          # 校验 package/package.json 的 name 与 version（不信任资产文件名）
+          PACKAGE_NAME="$(node -e 'const fs=require("fs");const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.name||""))' "$PKG/package.json")"
+          VERSION="$(node -e 'const fs=require("fs");const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.version||""))' "$PKG/package.json")"
+          TAG_NUM="${TAG#v}"
+          echo "包名 = $PACKAGE_NAME｜tgz 内版本 = $VERSION｜tag = $TAG（归一后 $TAG_NUM）"
+          if [ "$PACKAGE_NAME" != "dsh-ppt-studio" ]; then echo "::error::tgz 内 package name 不是 dsh-ppt-studio：$PACKAGE_NAME"; exit 1; fi
+          if [ "$VERSION" != "$TAG_NUM" ]; then echo "::error::tgz 内版本 v$VERSION != tag $TAG（拒绝发布错版字节）"; exit 1; fi
+
+      - name: 发布前包内容检查（必需文件 + 敏感模式 + skills 维护命令）
+        run: |
+          set -euo pipefail
+          PKG="dist/extract/package"
+          for f in package.json README.md cordis.patch.yml lib/index.js agent-presets/ppt/agent.cordis.yml skills templates; do
+            [ -e "$PKG/$f" ] || { echo "::error::tgz 缺少必需项：$f"; exit 1; }
+          done
+          # 与 scripts/check-package.mjs 同口径的敏感模式扫描（发布前闸门）；排除检查器自身（词表自指）
+          if grep -rInE --exclude=check-package.mjs --include='*.js' --include='*.mjs' --include='*.cjs' --include='*.md' --include='*.json' --include='*.yml' --include='*.yaml' --include='*.ps1' --include='*.sh' '11867|1186788349@qq\.com|SharkCode|fighter_capacity|Desktop[/\\]ppt模板库|深蓝质感论文答辩|简约商务|实用毕业设计论文答辩|极简实用部门工作总结' "$PKG"; then
+            echo "::error::包内容命中敏感模式（个人路径/邮箱/旧模板名），拒绝发布"; exit 1
+          fi
+          if grep -rInE 'git reset --hard|git checkout -- examples|gh run cancel|npm publish|node scripts/smoke\.mjs|node scripts/[a-z0-9-]+\.mjs' "$PKG/skills"; then
+            echo "::error::skills 含维护/发布命令，拒绝发布（skills 面向用户）"; exit 1
+          fi
+          echo "✓ 包内容检查通过（必需项 + 敏感模式 + skills 维护命令）"
 
       - name: 发布到 npm（OIDC 认证，无 token；provenance 自动生成）
         env:
@@ -148,7 +183,7 @@ jobs:
               echo "::error::integrity 不一致：registry=$REG 本地=$LOCAL（两条通道不再同字节）"
               exit 1
             fi
-            echo "…等 registry 元数据（$i/20）"
+            echo "…等 registry 元数据（$i/40）"
             sleep 30
           done
           echo "::error::已发布但 20 分钟内查不到 registry 元数据（npm 对 publish 先回 accepted、再异步传播元数据，见 docs/14 §8.2）"; exit 1

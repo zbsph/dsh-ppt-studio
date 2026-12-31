@@ -1,7 +1,7 @@
 ---
 name: ppt-studio-diagram-tree
 description: 层级树/组织图：根居中、一级一行、叶一行；正交折线 + 箭头；同组子树要有分组容器。
-whenToUse: 层级树、组织图、分组子树（正交折线 + 分组容器）——需要画这类图时加载；先读 skills/ppt-studio-diagram/mechanisms.md
+whenToUse: 层级树、组织图、分组子树（正交折线 + 分组容器）——需要画这类图时加载；先加载 `ppt-studio-diagram` 总纲技能（其 mechanisms.md 在技能 resourceBase 内）
 ---
 # 层级树（tree）· 手画配方
 

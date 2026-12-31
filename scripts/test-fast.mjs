@@ -6,13 +6,14 @@
  *      （真实案例：改技能正文撞 ≤8000 字上限；改 schema 的 chart 字段撞"手册 vs 源码事实审计"）。
  *   ② 影响面由 `scripts/test-map.mjs` 从 `git diff` 推出，`--explain` 可解释每一步选择。
  *   ③ **fail-safe**：改动文件没映射到任何规则 ⇒ 视为影响面未知 ⇒ 自动升级为全量 smoke。
- *   ④ 重活（真渲染/真装包/真跑 python）默认不进快测，`--with-heavy` 才带。
+ *   ④ 运行时文件（src/lib/scripts/根配置）有改动时不再只打印受影响分节，直接跑完整 `npm test`；
+ *      只改 docs/skills/README 才跳过 smoke。`--with-heavy` / `--full` 强制走完整 npm test。
  *
  * 用法：
  *   node scripts/test-fast.mjs                 # 按 git diff 自动判定
  *   node scripts/test-fast.mjs --files=a.js,b.js
  *   node scripts/test-fast.mjs --full          # 强制全量（等价 npm test）
- *   node scripts/test-fast.mjs --with-heavy    # 带上重节（仍按影响面选面）
+ *   node scripts/test-fast.mjs --with-heavy    # 强制完整 npm test（含重节）
  *   node scripts/test-fast.mjs --explain       # 只解释不执行
  */
 import { spawnSync } from 'node:child_process'
@@ -90,18 +91,18 @@ run('手册事实审计', 'node scripts/audit-manual-facts.mjs')
 // 常驻 prompt 成本门禁（2026-10-23 接线）：之前只在本机手动跑，基线漂移长期无人发现。
 // 它读 lib/（build 已在本档第一步完成），代价 ~1s，属于"廉价跨切面守卫"，故进快测固定底座。
 run('常驻 prompt 成本门禁', 'node scripts/probe-prompt-cost.mjs --check')
+run('DSH 目标版本一致性', 'node scripts/check-dsh-target.mjs')
+run('工作流静态检查', 'node scripts/check-workflows.mjs')
+run('供应链可复现守卫', 'node scripts/check-supply-chain.mjs')
 
 // ② 主体：按影响面决定
-if (has('--full') || guarded) {
-  const why = has('--full') ? '显式 --full' : (files.length === 0 ? '没有改动文件' : '有未映射文件 ⇒ fail-safe')
-  console.log(`▶ 跑**全量 smoke**（${why}）——注意：这一档约 5.2 分钟`)
-  run('smoke 全量', 'node scripts/smoke.mjs')
-} else if (docsOnly) {
-  console.log('▶ 只改了文档/技能 ⇒ **不跑 smoke**（运行时零改动）。若你改了 smoke 自身或断言数量，请用 --full。')
+if (!docsOnly || has('--full') || has('--with-heavy')) {
+  const why = has('--full') ? '显式 --full' : has('--with-heavy') ? '显式 --with-heavy'
+    : (files.length === 0 ? '没有改动文件' : guarded ? '有未映射文件 ⇒ fail-safe' : '运行时文件有改动 ⇒ 不再只打印受影响分节')
+  console.log(`▶ 跑**完整 npm test**（${why}；含 smoke/审计/打包/供应链/工作流门禁，约数分钟）`)
+  run('npm test（完整门禁）', 'npm test')
 } else {
-  console.log('▶ 运行时可改：本档默认**不跑 smoke 全量**（重节与深回归留到批次边界/发版）。')
-  console.log(`  受影响分节（供你判断是否需要 --full）：${ex.sections.map((s) => s.id).join(' ') || '(无)'}`)
-  if (has('--with-heavy')) console.log('  （--with-heavy：真正需要真渲染/真装包那类重节时，用 `npm test` 或 `npm run test:release`）')
+  console.log('▶ 只改了文档/技能 ⇒ **不跑 smoke**（运行时零改动）。若你改了 smoke 自身或断言数量，请用 --full。')
 }
 
 const total = results.reduce((a, r) => a + Number(r.sec), 0).toFixed(1)

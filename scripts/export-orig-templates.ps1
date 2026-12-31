@@ -1,5 +1,6 @@
-﻿# 原始模板逐页 PNG 导出（保真对照用）：PowerPoint COM（本机有 Office 时可用）
-param([string]$Src = 'C:\Users\11867\Desktop\ppt模板库', [string]$Out = 'C:\Users\11867\.dsh\ppt-studio\fidelity\orig')
+# 原始模板逐页 PNG 导出（保真对照用）：PowerPoint COM（本机有 Office 时可用）
+param([string]$Src = $env:PPT_TEMPLATE_LIBRARY, [string]$Out = (Join-Path $env:USERPROFILE '.dsh\ppt-studio\fidelity\orig'))
+if (-not $Src) { Write-Error '请通过 -Src 或环境变量 PPT_TEMPLATE_LIBRARY 指定模板源目录'; exit 1 }
 $pp = New-Object -ComObject PowerPoint.Application
 $pp.Visible = -1
 foreach ($f in Get-ChildItem $Src -Filter '*.pptx') {

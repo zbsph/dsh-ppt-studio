@@ -1,6 +1,9 @@
 /**
  * 模板库维护脚本：对每套模板的封面页渲染 + 截图 → templates/<id>/preview.png。
  * 规则：模板封面 = deck.yaml 的第一页引用（templates 的模板 deck 引 _cover 为主页）。
+ *
+ * 退出码约定：pass/fail/skip 分开计数；缺浏览器默认视为未验证并失败（严格模式），
+ * 仅本地显式 `--allow-skip` 时才允许 SKIP 后 exit 0；`--require-browser` 强制严格。
  */
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,6 +19,8 @@ const tmp = join(root, 'examples', 'tpl-preview-work')
 
 let pass = 0
 let fail = 0
+let skip = 0
+const ALLOW_SKIP = process.argv.includes('--allow-skip') && !process.argv.includes('--require-browser')
 const ok = (name, cond, extra = '') => {
   console.log(`${cond ? '✓' : '✗'} ${name}${extra ? ' — ' + extra : ''}`)
   cond ? pass++ : fail++
@@ -45,7 +50,11 @@ for (const tpl of (await readdir(TPL_DIR, { withFileTypes: true })).filter((d) =
     // 缩略图 = 第一页（封面）
     const firstHtml = r.htmlFiles[0]
     const outPng = join(TPL_DIR, tpl, 'preview.png')
-    if (!edge) { ok(`模板 ${tpl}：无浏览器，跳过截图`, true, '仅渲染检查'); continue }
+    if (!edge) {
+      skip++
+      console.log(`⏭ SKIP 模板 ${tpl}：无浏览器，跳过截图（仅完成渲染检查，未核对 preview.png）`)
+      continue
+    }
     const url = 'file:///' + join(ws, 'preview', firstHtml).replace(/\\/g, '/')
     await new Promise((resolve, reject) => {
       const child = spawn(edge, ['--headless=new', '--disable-gpu', '--no-first-run', '--hide-scrollbars', `--window-size=${ctx.size.width},${ctx.size.height}`, `--screenshot=${outPng}`, url], { stdio: 'ignore', windowsHide: true })
@@ -59,5 +68,9 @@ for (const tpl of (await readdir(TPL_DIR, { withFileTypes: true })).filter((d) =
 }
 
 await rm(tmp, { recursive: true, force: true })
-console.log(`\n==== 模板构建：${pass} 通过 / ${fail} 失败 ====`)
+console.log(`\n==== 模板构建：${pass} 通过 / ${fail} 失败 / ${skip} 跳过 ====`)
+if (skip > 0 && !ALLOW_SKIP) {
+  console.error('✗ 有 SKIP 项（缺浏览器）：严格模式失败；本地确需跳过请显式传 --allow-skip')
+  process.exit(1)
+}
 process.exit(fail > 0 ? 1 : 0)

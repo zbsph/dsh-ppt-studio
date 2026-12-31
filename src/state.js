@@ -4,9 +4,10 @@
  * **路径每次调用求值**（认 `DSH_HOME`）——见 src/home.js 顶部的口径统一说明；
  * 此处原为模块常量 `homedir()/.dsh`，会让隔离 DSH_HOME 的测试/便携部署把状态写进真实家目录。
  */
-import { readFile, writeFile, mkdir, access } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, access, rename, rm, realpath, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, dirname, basename, resolve } from 'node:path'
+import { randomBytes } from 'node:crypto'
 import { pptStudioDir } from './home.js'
 
 /** 会话状态目录（调用时求值）。 */
@@ -29,6 +30,52 @@ export const DEFAULT_SESSION = () => ({
 
 const sessionPath = (sessionId) => join(sessionDir(), `session-${sanitize(sessionId)}.json`)
 
+/** 同进程内按文件串行化读改写；避免路由事件 / 命令 / ppt_state.set 互相覆盖。 */
+const stateLocks = (globalThis.__pptStateLocks ??= new Map())
+export async function withFileLock(key, fn) {
+  const prev = stateLocks.get(key) ?? Promise.resolve()
+  let unlock
+  const gate = new Promise((resolveFn) => { unlock = resolveFn })
+  const tail = prev.then(() => gate)
+  stateLocks.set(key, tail)
+  await prev
+  try {
+    return await fn()
+  } finally {
+    unlock()
+    if (stateLocks.get(key) === tail) stateLocks.delete(key)
+  }
+}
+
+/** 同目录临时文件 + rename 原子替换（Windows 被杀软/占用时做有限重试）。 */
+export async function writeFileAtomic(target, text) {
+  const dir = dirname(target)
+  await mkdir(dir, { recursive: true })
+  const tmp = join(dir, `.${basename(target)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
+  try {
+    await writeFile(tmp, text, { encoding: 'utf8', flag: 'wx' })
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await rename(tmp, target)
+        break
+      } catch (e) {
+        if (attempt < 5 && ['EPERM', 'EBUSY', 'EACCES'].includes(e?.code)) {
+          await new Promise((r) => setTimeout(r, 15 * (attempt + 1)))
+          continue
+        }
+        throw e
+      }
+    }
+  } finally {
+    await rm(tmp, { force: true }).catch(() => {})
+  }
+}
+
+/** 原子写 JSON。 */
+export async function saveJson(target, value) {
+  await writeFileAtomic(target, JSON.stringify(value, null, 2))
+}
+
 export async function loadSession(sessionId) {
   return (await loadSessionDiag(sessionId)).state
 }
@@ -46,8 +93,27 @@ export async function loadSessionDiag(sessionId) {
 }
 
 export async function saveSession(sessionId, state) {
-  await mkdir(sessionDir(), { recursive: true })
-  await writeFile(sessionPath(sessionId), JSON.stringify(state, null, 2))
+  const p = sessionPath(sessionId)
+  await withFileLock(p, async () => {
+    await mkdir(sessionDir(), { recursive: true })
+    await saveJson(p, state)
+  })
+}
+
+/**
+ * 原子读改写会话状态。mutate(state) 内修改 state；回调在文件锁内执行，
+ * 取到的是锁内最新状态，避免“读旧值→写回”覆盖路由事件/命令的更新。
+ */
+export async function updateSession(sessionId, mutate) {
+  const p = sessionPath(sessionId)
+  return withFileLock(p, async () => {
+    const { state } = await loadSessionDiag(sessionId)
+    const result = await mutate(state)
+    if (result === false) return state // mutator 明确表示未变更：不写盘（避免无谓写/覆盖并发）
+    await mkdir(sessionDir(), { recursive: true })
+    await saveJson(p, state)
+    return state
+  })
 }
 
 const DEFAULT_PROJECT = () => ({
@@ -79,9 +145,46 @@ export async function loadProjectDiag(deckDir) {
   }
 }
 
+/**
+ * 校验项目目录：必须是已存在目录且含 deck.yaml（realpath 归一，防符号链接逃逸）。
+ * 供 `/ppt --dir` 与 saveProject 使用——绝不隐式 mkdir 任意目录再写 state.json。
+ */
+export async function assertDeckProjectDir(deckDir) {
+  if (typeof deckDir !== 'string' || !deckDir.trim()) throw new Error('deck 项目目录为空')
+  let real
+  try {
+    real = await realpath(deckDir)
+  } catch {
+    throw new Error(`不是 deck 工程目录（目录不存在）：${deckDir}`)
+  }
+  try {
+    if (!(await stat(real)).isDirectory()) throw new Error('not dir')
+    await access(join(real, 'deck.yaml'))
+  } catch {
+    throw new Error(`不是 deck 工程目录（缺少 deck.yaml）：${deckDir}`)
+  }
+  return real
+}
+
 export async function saveProject(deckDir, state) {
-  await mkdir(deckDir, { recursive: true })
-  await writeFile(join(deckDir, 'state.json'), JSON.stringify(state, null, 2))
+  const real = await assertDeckProjectDir(deckDir)
+  const p = join(real, 'state.json')
+  await withFileLock(p, async () => {
+    await saveJson(p, state)
+  })
+}
+
+/** 原子读改写项目状态；目录必须是合法 deck 工程。 */
+export async function updateProject(deckDir, mutate) {
+  const real = await assertDeckProjectDir(deckDir)
+  const p = join(real, 'state.json')
+  return withFileLock(p, async () => {
+    const { state } = await loadProjectDiag(real)
+    const result = await mutate(state)
+    if (result === false) return state
+    await saveJson(p, state)
+    return state
+  })
 }
 
 function sanitize(s) { return String(s).replace(/[^\w-]+/g, '_').slice(0, 64) }

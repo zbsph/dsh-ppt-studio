@@ -22,9 +22,11 @@
 // 阶段 A（docs/08 §5）：结构关系（推导 + 几何反验证）。注意方向是 verify → relations，不反向
 // （relations.js 不依赖 verify），因此不存在循环依赖。
 import { deriveRelations, checkDiagram, summaryLine, usesStructure } from './pptd/relations.js'
+import { effectiveBoundsOf, obbIntersects, elementRotation } from './pptd/layout.js'
 import { checkLineRules } from './pptd/line-rules.js'
 
 const TOL = 1 // px
+const rectObj = (b) => (Array.isArray(b) ? { x: b[0], y: b[1], w: b[2], h: b[3] } : b)
 
 const NEUTRAL_GRAY_RE = /^#(?:[0-9a-fA-F]{6})$/ // 黑白灰中性色宽判：RGB 各分量近等
 function isNeutral(color) {
@@ -53,8 +55,9 @@ export function aestheticSuggestions(page, size, theme) {
   {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
     for (const el of els) {
-      minX = Math.min(minX, el.bounds.x); minY = Math.min(minY, el.bounds.y)
-      maxX = Math.max(maxX, el.bounds.x + el.bounds.w); maxY = Math.max(maxY, el.bounds.y + el.bounds.h)
+      const eb = effectiveBoundsOf(el)
+      minX = Math.min(minX, eb.x); minY = Math.min(minY, eb.y)
+      maxX = Math.max(maxX, eb.x + eb.w); maxY = Math.max(maxY, eb.y + eb.h)
     }
     const cx = (minX + maxX) / 2
     const cy = (minY + maxY) / 2
@@ -66,8 +69,8 @@ export function aestheticSuggestions(page, size, theme) {
 
   // 2. 外边界一致性（左右边距差）
   {
-    const leftM = Math.min(...els.map((e) => e.bounds.x))
-    const rightM = Math.min(...els.map((e) => pw - (e.bounds.x + e.bounds.w)))
+    const leftM = Math.min(...els.map((e) => effectiveBoundsOf(e).x))
+    const rightM = Math.min(...els.map((e) => pw - (effectiveBoundsOf(e).x + effectiveBoundsOf(e).w)))
     if (Math.abs(leftM - rightM) > 20) {
       out.push({ severity: 'suggestion', code: 'aesthetic-margin', id: 'margin', message: `左右外边界不一致（左 ${Math.round(leftM)}px / 右 ${Math.round(rightM)}px），建议对齐` })
     }
@@ -75,7 +78,7 @@ export function aestheticSuggestions(page, size, theme) {
 
   // 3. 左缘列数（散落排版）
   {
-    const xs = [...new Set(els.map((e) => Math.round(e.bounds.x / 8) * 8))]
+    const xs = [...new Set(els.map((e) => Math.round(effectiveBoundsOf(e).x / 8) * 8))]
     if (xs.length > 5) out.push({ severity: 'suggestion', code: 'aesthetic-columns', id: 'columns', message: `左缘落在 ${xs.length} 个不同列位，建议收敛到 3-5 列网格` })
   }
 
@@ -84,7 +87,7 @@ export function aestheticSuggestions(page, size, theme) {
     const gaps = []
     for (let i = 0; i < els.length; i++) {
       for (let j = i + 1; j < els.length; j++) {
-        const a = els[i].bounds, b = els[j].bounds
+        const a = effectiveBoundsOf(els[i]), b = effectiveBoundsOf(els[j])
         const vOverlap = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)
         if (vOverlap < Math.min(2, a.h * 0.3, b.h * 0.3)) continue
         const g = b.x - (a.x + a.w)
@@ -103,7 +106,8 @@ export function aestheticSuggestions(page, size, theme) {
   {
     const base = theme?.grid?.base ?? 8
     const off = els.filter((e) => {
-      const vals = [e.bounds.x, e.bounds.y, e.bounds.w, e.bounds.h]
+      const eb = effectiveBoundsOf(e)
+      const vals = [eb.x, eb.y, eb.w, eb.h]
       return vals.some((v) => Math.abs(v % base) > 4)
     })
     if (off.length > Math.max(2, els.length * 0.3)) {
@@ -202,7 +206,7 @@ export function aestheticSuggestions(page, size, theme) {
       for (let k = els.length - 1; k >= 0; k--) {
         const other = els[k]
         if (other.kind === 'text' || other.kind === 'line') continue
-        if (!contains(other.bounds, { x: cx, y: cy, w: 1, h: 1 })) continue
+        if (!contains(effectiveBoundsOf(other), { x: cx, y: cy, w: 1, h: 1 })) continue
         const c = carrierColorOf(other)
         if (c) { holder = c; break }
       }
@@ -229,8 +233,8 @@ export function aestheticSuggestions(page, size, theme) {
     let n = 0
     for (let i = 0; i < els.length && n < 15; i++) {
       for (let j = i + 1; j < els.length && n < 15; j++) {
-        const a = els[i].bounds
-        const b = els[j].bounds
+        const a = effectiveBoundsOf(els[i])
+        const b = effectiveBoundsOf(els[j])
         if (els[i].kind === 'line' || els[j].kind === 'line') continue
         if (!isContent(els[i]) && !isContent(els[j])) continue // 纯形状贴边（芯片网格缝隙）常见合法，不报
         const vOverlap = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)
@@ -267,17 +271,19 @@ export function analyzePage(page, size) {
   // ② 声明不成立 ⇒ 点名错误；③ 已失效的声明降级为可见警告（"声明复核"段）；
   // ④ 图专属机械检查。以上**仅在"本页用了结构声明"时启用** ⇒ 没用新特性的页面行为与从前完全一致。
   const usedStructure = usesStructure(page)
-  const rel = usedStructure ? deriveRelations(page) : { relations: [], exempt: [], invalid: [], errors: [], stats: { groups: 0, contains: 0, attach: 0, badge: 0, overlapDecl: 0, exempt: 0 } }
+  const rel = usedStructure ? deriveRelations(page, { tolerance: page.relationTolerance }) : { relations: [], exempt: [], invalid: [], errors: [], warnings: [], stats: { groups: 0, contains: 0, attach: 0, badge: 0, overlapDecl: 0, exempt: 0 } }
   const declared = new Set([...declaredBase, ...(usedStructure ? rel.exempt : [])])
   if (usedStructure) {
     for (const e of rel.errors) findings.push({ severity: 'error', code: e.code, message: e.detail })
+    for (const w of rel.warnings ?? []) findings.push({ severity: 'warning', code: w.code, message: w.detail })
     for (const iv of rel.invalid) {
       if (iv.type !== 'overlapDecl') continue // 不成立的 contains/attach/badge 已进 rel.errors
       findings.push({ severity: 'warning', code: 'declared-stale', message: `预期重叠声明已失效：${iv.from} × ${iv.to}（两端当前并不相交，建议移除）` })
     }
-    const dg = checkDiagram(page)
+    const dg = checkDiagram(page, { tolerance: page.relationTolerance })
     for (const e of dg.errors) {
-      // text-over-text 已由既有 content-collision 覆盖 ⇒ 不重复上抛（自证脚本仍直接断言该检查本身）
+      // 1.3.0：text-over-text 已由主重叠循环按 kind 独立判 error（即使 role 覆盖也不豁免）；
+      // 这里跳过避免同一对重复计数。自证脚本仍直接断言 checkDiagram 本身。
       if (e.code === 'text-over-text') continue
       findings.push({ severity: 'error', code: e.code, message: e.detail })
     }
@@ -292,9 +298,21 @@ export function analyzePage(page, size) {
   const outOfSafe = new Set(page.expectedOutOfSafeArea ?? []) // 出界分级声明制（C3 修订）
   const lenient = page.overlapMode === 'lenient'
   const pairKey = (a, b) => [a, b].sort().join(' × ')
+  // 1.3.0：缺 reason 的已声明对不再只藏在“设计声明复核”统计里——逐对发 warning（不进 error 门禁）。
+  for (const d of (Array.isArray(page.expectedOverlaps) ? page.expectedOverlaps : [])) {
+    if (!d || !Array.isArray(d.pair) || d.pair.length !== 2) continue
+    if (typeof d.reason !== 'string' || d.reason.trim() === '') {
+      const [a, b] = d.pair
+      findings.push({
+        severity: 'warning', code: 'declared-missing-reason', id: pairKey(a, b),
+        message: `预期重叠声明缺 reason：${a} × ${b}——请补一句明确设计意图（如 色块衬底/图上标注/箭头跨越）；缺少说明的声明无法复核是否确为有意设计`,
+      })
+    }
+  }
 
   for (const el of els) {
-    const b = el.bounds
+    // 1.3.0：出界/安全区用旋转后外接框（rotation=0 与原 bounds 完全相同，旧稿行为不变）。
+    const b = effectiveBoundsOf(el)
     // 出界分级：超页面边界 = 永远 ERROR（不可声明）；超安全区（仍在页面内）= 声明制
     const outOfPage = b.x < -TOL || b.y < -TOL || b.x + b.w > pw + TOL || b.y + b.h > ph + TOL
     const outOfSafeArea = !outOfPage && sa && (b.x < minX - TOL || b.y < minY - TOL || b.x + b.w > maxX + TOL || b.y + b.h > maxY + TOL)
@@ -352,10 +370,14 @@ export function analyzePage(page, size) {
             area: b,
           })
         }
-      } else if (!wrap && ox > TOL) {
+      } else if (!wrap && (ox > TOL || oy > TOL)) {
+        // 1.3.0：wrap=false 同时判水平与垂直（显式换行/多段文本可垂直溢出，旧实现只判水平 ⇒ 假绿）。
+        const parts = []
+        if (ox > TOL) parts.push(`水平溢出 ${ox}px（估算宽 ${Math.round(m.textW ?? 0)}px / 容器宽 ${b.w}px）`)
+        if (oy > TOL) parts.push(`垂直溢出 ${oy}px（估算高 ${Math.round(m.textH ?? 0)}px / 容器高 ${b.h}px，共 ${m.lines ?? 1} 行）`)
         findings.push({
           severity: 'error', code: 'text-overflow', id: el.id,
-          message: `文本 "${el.id}" 水平溢出 ${ox}px（估算宽 ${Math.round(m.textW ?? 0)}px / 容器宽 ${b.w}px，wrap=false）`,
+          message: `文本 "${el.id}" ${parts.join('；')}（wrap=false）`,
           area: b,
         })
       }
@@ -370,11 +392,16 @@ export function analyzePage(page, size) {
   // - 显式 role（background/content/decoration）覆盖推断，且可完全豁免
   for (let i = 0; i < els.length; i++) {
     for (let j = i + 1; j < els.length; j++) {
-      const a = els[i].bounds
-      const b = els[j].bounds
+      // 1.3.0：旋转 shape 用旋转后 AABB 做预筛/面积显示、用 OBB SAT 做真实重叠判定。
+      // 两者 rotation=0 时与旧 AABB 完全等价（旧页零变化）。
+      const a = effectiveBoundsOf(els[i])
+      const b = effectiveBoundsOf(els[j])
       const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)
       const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)
       if (ox > TOL && oy > TOL) {
+        const rotI = elementRotation(els[i])
+        const rotJ = elementRotation(els[j])
+        if (!obbIntersects({ ...rectObj(els[i].bounds), rotation: rotI }, { ...rectObj(els[j].bounds), rotation: rotJ }, TOL)) continue
         // P6 修复（测试反馈 ★）：线元素按真实几何判定——AABB 相交 ≠ 线段相交
         // （手绘矢量战图/箭头的 AABB 假阳性曾产生约 30 对"模糊意图"声明）
         if (!realOverlapGeom(els[i], els[j])) continue
@@ -382,17 +409,26 @@ export function analyzePage(page, size) {
         const kj = els[j].kind
         const ri = roleOf(els[i])
         const rj = roleOf(els[j])
-        if (ri === 'decoration' || rj === 'decoration') continue // 显式声明装饰层：完全豁免（记录在元素 role 中）
+        const bothText = ki === 'text' && kj === 'text'
+        // 1.3.0：text×text 互压永远 error（不可声明、不因显式 role 覆盖而豁免）；
+        // 旧实现只靠 content×content 推断，显式 role: decoration/background 会漏检。
+        if (!bothText && (ri === 'decoration' || rj === 'decoration')) continue // 显式声明装饰层：完全豁免（记录在元素 role 中）
         let severity = 'error'
         let code = 'overlap'
         let note = ''
-        if (ki === 'line' || kj === 'line') {
+        // 保持旧输出码兼容：普通 text×text 仍报 content-collision（既有 smoke/下游按此码计数）；
+        // 仅当显式 role 覆盖使 content×content 不成立时，才由 text-over-text 接管（此前被无条件丢弃）。
+        if (bothText && !(ri === 'content' && rj === 'content')) {
+          severity = 'error'
+          code = 'text-over-text'
+          note = '—— 文本互压（内容互压不可声明豁免，请调整布局）'
+        } else if (ki === 'line' || kj === 'line') {
           // R12：折线的**整体外接框**不是它的绘制区域——绕开盒子的路线，AABB 必然罩住那个盒子 ⇒ 误报
           //（实测：密集状态机里"上方绕行"的退货线 AABB 正好罩住 s3，报出 58.5×54 = 整框面积）。
           // 改为**逐段真实相交**：只有某一段确实穿过对方矩形**内部**才算重叠（贴边不算、绕行不算、穿过才算）。
           const lnEl = ki === 'line' ? els[i] : els[j]
           const otherEl = ki === 'line' ? els[j] : els[i]
-          const unt = otherEl.bounds
+          const unt = effectiveBoundsOf(otherEl)
           const rOther = unt && (Array.isArray(unt) ? { x: unt[0], y: unt[1], w: unt[2], h: unt[3] } : unt)
           const segHitsRect = (pts, r) => {
             if (!r || !Array.isArray(pts)) return true
@@ -443,13 +479,13 @@ export function analyzePage(page, size) {
   // near-align：左缘/右缘/中线两两差 ∈ (1,6]px（P1-2 修正：同区块才比 + 线元素豁免）
   for (const mode of ['x', 'xr', 'cx']) {
     const keys = els.map((el) => ({
-      el, v: mode === 'x' ? el.bounds.x : mode === 'xr' ? el.bounds.x + el.bounds.w : el.bounds.x + el.bounds.w / 2,
+      el, v: (() => { const eb = effectiveBoundsOf(el); return mode === 'x' ? eb.x : mode === 'xr' ? eb.x + eb.w : eb.x + eb.w / 2 })(),
     }))
     for (let i = 0; i < keys.length; i++) {
       for (let j = i + 1; j < keys.length; j++) {
         if (keys[i].el.kind === 'line' || keys[j].el.kind === 'line') continue // 引线/箭头天然不对齐
-        const a = keys[i].el.bounds
-        const b = keys[j].el.bounds
+        const a = effectiveBoundsOf(keys[i].el)
+        const b = effectiveBoundsOf(keys[j].el)
         const vOverlap = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)
         // 同区块：垂直方向实质相邻（同排）；跨区块（不同行/上下分离）不比
         if (vOverlap < Math.min(12, Math.min(a.h, b.h) * 0.5)) continue
@@ -460,7 +496,7 @@ export function analyzePage(page, size) {
           findings.push({
             severity: 'warning', code: 'near-align', id: `${keys[i].el.id} × ${keys[j].el.id}`,
             message: `疑似未对齐： "${keys[i].el.id}" 与 "${keys[j].el.id}" 的${mode === 'x' ? '左缘' : mode === 'xr' ? '右缘' : '中线'}差 ${Math.round(d * 10) / 10}px`,
-            area: union(keys[i].el.bounds, keys[j].el.bounds),
+            area: union(effectiveBoundsOf(keys[i].el), effectiveBoundsOf(keys[j].el)),
           })
         }
       }
@@ -472,8 +508,9 @@ export function analyzePage(page, size) {
   const ROWS = 4
   const grid = new Map()
   for (const el of els) {
-    const cx = Math.min(COLS - 1, Math.floor((el.bounds.x + el.bounds.w / 2) / (pw / COLS)))
-    const cy = Math.min(ROWS - 1, Math.floor((el.bounds.y + el.bounds.h / 2) / (ph / ROWS)))
+      const eb = effectiveBoundsOf(el)
+      const cx = Math.min(COLS - 1, Math.floor((eb.x + eb.w / 2) / (pw / COLS)))
+      const cy = Math.min(ROWS - 1, Math.floor((eb.y + eb.h / 2) / (ph / ROWS)))
     const k = `${cx},${cy}`
     grid.set(k, (grid.get(k) ?? 0) + 1)
   }
@@ -529,13 +566,16 @@ export function verifyDeck(layout) {
     const confirmNote = [confOverlap ? `${confOverlap} 预期重叠✓` : '', confOut ? `${confOut} 预期出界✓` : ''].filter(Boolean).join(' / ')
     out.push(`## 第 ${page.index + 1} 页（${page.name}） ｜ ${errors.length} 错误 / ${warns.length} 警告 / ${suggestions.length} 建议${confirmNote}`)
     if (findings.length === 0) out.push('  ✓ 核心断言无问题')
+    if (Array.isArray(page.blocksExpanded) && page.blocksExpanded.length) {
+      out.push(`  · 块展开：${page.blocksExpanded.map((b) => `${b.name}@(${(b.at ?? [0, 0]).join(',')}) 元素 ${b.elements ?? 0} / 组 ${b.groups ?? 0}`).join('；')}`)
+    }
     for (const f of findings) {
       if (f.severity === 'confirmed') continue
       out.push(`  - [${f.severity === 'error' ? '✗' : '~'}] ${f.code}｜${f.message}`)
     }
     // ── 阶段 A 报告形态（docs/08 §5）：结构关系只计数；**声明复核段固定存在**（豁免必须可见）──
     if (findings.structureStats !== undefined) {
-      const rel = deriveRelations(page)
+      const rel = deriveRelations(page, { tolerance: page.relationTolerance })
       out.push(`  · ${summaryLine(rel)}`)
       const decls = Array.isArray(page.expectedOverlaps) ? page.expectedOverlaps : []
       const noReason = decls.filter((d) => !d || typeof d.reason !== 'string' || d.reason.trim() === '').length
@@ -549,6 +589,12 @@ export function verifyDeck(layout) {
       parts.push(overrides.length ? `role 覆盖 ${overrides.length} 处${overNoReason.length ? `（${overNoReason.length} 处缺 roleReason）` : ''}` : 'role 覆盖 0 处')
       parts.push(`自证：关系全部通过几何反验证${rel.invalid.filter((iv) => iv.type !== 'overlapDecl').length ? `（${rel.invalid.filter((iv) => iv.type !== 'overlapDecl').length} 处不成立已按冲突报）` : ''}`)
       out.push(`  · 设计声明复核：${parts.join('｜')}`)
+    }
+    // 1.3.0：缺 reason 的声明逐条列出（即使页面未使用其他结构声明也输出）。
+    const declsAll = Array.isArray(page.expectedOverlaps) ? page.expectedOverlaps : []
+    const missingReason = declsAll.filter((d) => d && Array.isArray(d.pair) && d.pair.length === 2 && (typeof d.reason !== 'string' || d.reason.trim() === ''))
+    if (missingReason.length) {
+      out.push(`  · 设计声明复核（缺 reason 明细）：${missingReason.map((d) => `${d.pair[0]} × ${d.pair[1]}`).join('；')}`)
     }
     for (const s of suggestions) {
       out.push(`  - [·] ${s.code}｜${s.message}`)
@@ -574,33 +620,89 @@ export function verifyDeck(layout) {
  *       估算报错但实测通过 = warning（字体差异，人工确认）；行数差异 = suggestion（断行差异目检）。
  * 契约破坏（缺 pageNo / 找不到对应页）= error `measured-unpaired`，响亮报错而非静默跳过。
  */
-export function measuredCrossCheck(layout, measured) {
+export function measuredCrossCheck(layout, measured, opts = {}) {
   const out = []
-  if (!measured?.pages) return out
-  for (const mp of measured.pages ?? []) {
-    // 跨档配对键 = **1 基 pageNo**（2026-09-18 修）。
-    // 背景（真 bug，藏了整轮 1.0.0）：此前这里是 `p.index === mp.index`，而两个生产者底基不同——
-    //   layout.json 的 index 是 **0 基数组下标**（render-html 取 schema 的 pages.length），
-    //   measured.json 的 index 曾是 **1 基页号**（measurement 取 i+1）⇒ 永远配不上，
-    //   整条 M2 通道恒返空结果，界面上显示"✓ 全部一致或实测通过"——**假绿灯**。
-    //   更隐蔽的是 offset 恰好为 1：一旦两侧元素 id 跨页复用，它会拿第 N 页的实测去比第 N+1 页的估算。
-    // 现在两侧都写 1 基 pageNo，index 退回"各自文件的内部下标"。
-    // 契约破坏**必须响亮**（这是本 bug 藏这么久的根因）：配不上就报 measured-unpaired，
-    //   绝不静默 continue——静默返空与"真的没问题"在输出上不可区分。
+  if (!measured) return out
+  const unpaired = (page, message, id) => out.push({ severity: 'error', code: 'measured-unpaired', page: page ?? null, ...(id ? { id } : {}), message })
+  // 1.3.0：新鲜度绑定——measured.json 必须带与当前 layout 相同的 inputsHash（layout.json 由 renderDeck 生成）。
+  // 旧文件无 inputsHash / 改过 deck 后再测的旧结果都应重跑 ppt_measure；不再静默按 pageNo 交叉。
+  const layoutHash = layout?.inputsHash
+  const measuredHash = measured.inputsHash
+  if (!layoutHash || !measuredHash || layoutHash !== measuredHash) {
+    const why = !measuredHash
+      ? 'measured.json 缺少 inputsHash（旧版产物）'
+      : !layoutHash
+        ? 'layout.json 缺少 inputsHash（旧版布局快照）'
+        : `inputsHash 不一致（measured=${String(measuredHash).slice(0, 12)}… / layout=${String(layoutHash).slice(0, 12)}…）`
+    unpaired(null, `实测档与 layout.json 未绑定同一 inputsHash：${why}——请重新运行 ppt_measure（必要时先 ppt_render）后再用 measured=true 复核`)
+  }
+  // 可选：只核对选中的页（pages= 局部审阅由调用方传入 1 基页号集合，未选中页的 measured 条目不误报）。
+  const selRaw = opts.pageNos ?? opts.pages ?? null
+  let sel = null
+  if (selRaw) {
+    if (typeof selRaw === 'string') {
+      sel = new Set()
+      for (const part of selRaw.split(',')) {
+        const m = /^(\d+)(?:-(\d+))?$/.exec(part.trim())
+        if (!m) continue
+        const a = Number(m[1]), b = Number(m[2] ?? m[1])
+        for (let n = Math.min(a, b); n <= Math.max(a, b); n++) sel.add(n)
+      }
+    } else {
+      sel = new Set(Array.from(selRaw).map(Number).filter(Number.isFinite))
+    }
+  }
+  const allLayoutPages = (layout?.pages ?? []).map((p, i) => ({ ...p, pageNo: Number(p.pageNo ?? (p.index ?? i) + 1) }))
+  const layoutPages = sel ? allLayoutPages.filter((p) => sel.has(Number(p.pageNo))) : allLayoutPages
+  const layoutByNo = new Map(layoutPages.map((p) => [Number(p.pageNo), p]))
+  const pagesBroken = !Array.isArray(measured.pages)
+  if (pagesBroken) unpaired(null, 'measured.json 缺少 pages 数组（文件损坏或非实测产物）——请重新运行 ppt_measure')
+  const mPages = pagesBroken ? [] : measured.pages
+  const measuredByNo = new Map()
+  let sawMissingPageNo = false
+  for (const mp of mPages) {
+    if (mp == null || typeof mp !== 'object') continue
     if (mp.pageNo == null) {
-      out.push({ severity: 'error', code: 'measured-unpaired', page: mp.pageNo ?? null,
-        message: `实测档第 ${(mp.index ?? 0) + 1} 个条目缺 pageNo：preview/measured.json 是旧版产物，`
-          + '与 layout.json 的页号契约不一致——请重新运行 ppt_measure 后再用 measured=true 复核' })
+      sawMissingPageNo = true
+      unpaired(mp.index != null ? Number(mp.index) + 1 : null,
+        `实测档第 ${(mp.index ?? 0) + 1} 个条目缺 pageNo：preview/measured.json 是旧版产物，与 layout.json 的页号契约不一致——请重新运行 ppt_measure 后再用 measured=true 复核`)
       continue
     }
-    const lp = (layout.pages ?? []).find((p) => p.pageNo === mp.pageNo)
-    if (!lp) {
-      out.push({ severity: 'error', code: 'measured-unpaired', page: mp.pageNo,
-        message: `实测档 pageNo=${mp.pageNo} 在 layout.json 里找不到对应页（两档页号契约不一致）——`
-          + '常见于 ppt_measure 之后又增删过页面；请重新运行 ppt_render 与 ppt_measure 后复核' })
+    const no = Number(mp.pageNo)
+    if (sel && !sel.has(no)) continue
+    if (measuredByNo.has(no)) {
+      unpaired(no, `实测档 pageNo=${no} 出现重复条目（两档页号契约不一致）——请重新运行 ppt_measure 后复核`)
       continue
     }
+    measuredByNo.set(no, mp)
+  }
+  // 双向页契约：选中 layout 页缺测 = error；measured 有页而 layout 没有 = error（旧版/增删页）。
+  // 若 measured 自身已缺 pageNo（整份契约已坏）则不再对每页叠加缺测报错，避免同一根因刷屏。
+  for (const lp of layoutPages) {
+    if (sawMissingPageNo || pagesBroken) break
+    const no = Number(lp.pageNo)
+    if (!measuredByNo.has(no)) {
+      unpaired(no, `布局第 ${no} 页${lp.name ? `（${lp.name}）` : ''}在 measured.json 中缺测（页面测量失败或未被采集）——请重新运行 ppt_measure 后复核`)
+    }
+  }
+  for (const [no, mp] of measuredByNo) {
+    if (!layoutByNo.has(no)) {
+      unpaired(no, `实测档 pageNo=${no} 在 layout.json 里找不到对应页（两档页号契约不一致）——常见于 ppt_measure 之后又增删过页面；请重新运行 ppt_render 与 ppt_measure 后复核`)
+    }
+  }
+  // 元素级配对 + 既有三态/几何对照；所有 finding 带 page（1 基）。
+  for (const lp of layoutPages) {
+    const no = Number(lp.pageNo)
+    const mp = measuredByNo.get(no)
+    if (!mp) continue
     const est = new Map((lp.elements ?? []).map((e) => [e.id, e]))
+    const mea = new Map((mp.elements ?? []).map((e) => [e.id, e]))
+    for (const id of est.keys()) {
+      if (!mea.has(id)) unpaired(no, `布局元素 "${id}"（第 ${no} 页）在 measured.json 中没有实测记录（旧版实测/元素漏测/页面已改）——请重新运行 ppt_measure 后复核`, id)
+    }
+    for (const id of mea.keys()) {
+      if (!est.has(id)) unpaired(no, `实测元素 "${id}"（第 ${no} 页）在 layout.json 中不存在（两档元素契约不一致）——请重新运行 ppt_render 与 ppt_measure 后复核`, id)
+    }
     for (const el of mp.elements ?? []) {
       const snap = est.get(el.id)
       if (!snap) continue
@@ -608,19 +710,19 @@ export function measuredCrossCheck(layout, measured) {
         const estOv = Number(snap.metrics?.overflowY ?? 0)
         const meaOv = Number(el.overflowY ?? 0)
         if (meaOv > 1 && estOv <= 1) {
-          out.push({ severity: 'error', code: 'measured-overflow', id: el.id,
+          out.push({ severity: 'error', code: 'measured-overflow', page: no, id: el.id,
             message: `文本 "${el.id}" 实测溢出（实测 ${meaOv.toFixed(1)}px / 估算 ${estOv.toFixed(1)}px——估算漏报，M2 捕获）：扩大容器或精简文案` })
         } else if (meaOv > 1 && estOv > 1) {
-          out.push({ severity: 'warning', code: 'measured-overflow', id: el.id,
+          out.push({ severity: 'warning', code: 'measured-overflow', page: no, id: el.id,
             message: `文本 "${el.id}" 实测复现溢出（实测 ${meaOv.toFixed(1)}px / 估算 ${estOv.toFixed(1)}px）：按上方 error 修正` })
         } else if (estOv > 1 && meaOv <= 1) {
-          out.push({ severity: 'warning', code: 'measured-relief', id: el.id,
+          out.push({ severity: 'warning', code: 'measured-relief', page: no, id: el.id,
             message: `文本 "${el.id}" 估算报溢出但实测通过（${estOv.toFixed(1)}px / ${meaOv.toFixed(1)}px）——字体渲染差异，人工确认后可忽略估算提示` })
         }
         const estLines = Number(snap.metrics?.lines ?? 0)
         const meaLines = Number(el.lines ?? 0)
         if (estLines > 0 && meaLines > estLines + 1) {
-          out.push({ severity: 'suggestion', code: 'measured-lines', id: el.id,
+          out.push({ severity: 'suggestion', code: 'measured-lines', page: no, id: el.id,
             message: `文本 "${el.id}" 实测 ${meaLines} 行 vs 估算 ${estLines} 行（差 ${meaLines - estLines} 行）——断行差异，重点目检` })
         }
       } else {
@@ -630,7 +732,7 @@ export function measuredCrossCheck(layout, measured) {
         const sy = Number(snap.bounds?.y ?? 0)
         const d = Math.hypot(sx - Number(el.x), sy - Number(el.y))
         if (d > 2) {
-          out.push({ severity: 'suggestion', code: 'measured-geometry', id: el.id,
+          out.push({ severity: 'suggestion', code: 'measured-geometry', page: no, id: el.id,
             message: `元素 "${el.id}" 实测位置 (${Math.round(el.x)},${Math.round(el.y)}) vs 声明 (${Math.round(sx)},${Math.round(sy)})——漂移 ${Math.round(d)}px` })
         }
       }
@@ -752,14 +854,16 @@ export function collectDeclarable(page, size) {
   const declared = declaredClosure(page) // P0-2：闭包后已覆盖的隔层对不再建议
   for (let i = 0; i < els.length; i++) {
     for (let j = i + 1; j < els.length; j++) {
-      const a = els[i].bounds
-      const b = els[j].bounds
+      const a = effectiveBoundsOf(els[i])
+      const b = effectiveBoundsOf(els[j])
       const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)
       const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)
       if (ox <= TOL || oy <= TOL) continue
+      if (!obbIntersects({ ...rectObj(els[i].bounds), rotation: elementRotation(els[i]) }, { ...rectObj(els[j].bounds), rotation: elementRotation(els[j]) }, TOL)) continue
       if (!realOverlapGeom(els[i], els[j])) continue // P6：线元素 AABB 假阳性不进声明
       const ri = roleOf(els[i])
       const rj = roleOf(els[j])
+      if (els[i].kind === 'text' && els[j].kind === 'text') continue // text×text 永远 error，不可声明
       if (ri === 'decoration' || rj === 'decoration') continue // 已完全豁免，无需声明
       if (ri === 'content' && rj === 'content') continue // 内容互压：不可声明豁免
       const key = pairKeyOf(els[i].id, els[j].id)
@@ -834,8 +938,8 @@ function segsHit(a1, a2, b1, b2) {
 function realOverlapGeom(a, b) {
   const isLine = (e) => e.kind === 'line' && Array.isArray(e.points) && e.points.length >= 2
   if (isLine(a) && isLine(b)) return segsHit(a.points[0], a.points[1], b.points[0], b.points[1])
-  if (isLine(a)) return segRectHit(a.points[0], a.points[1], b.bounds, (a.line?.width ?? 1) / 2 + 1)
-  if (isLine(b)) return segRectHit(b.points[0], b.points[1], a.bounds, (b.line?.width ?? 1) / 2 + 1)
+  if (isLine(a)) return segRectHit(a.points[0], a.points[1], effectiveBoundsOf(b), (a.line?.width ?? 1) / 2 + 1)
+  if (isLine(b)) return segRectHit(b.points[0], b.points[1], effectiveBoundsOf(a), (b.line?.width ?? 1) / 2 + 1)
   return true
 }
 
@@ -866,7 +970,7 @@ function declaredClosure(page) {
   const within = (outerId) => {
     const o = byId.get(outerId)
     if (!o) return []
-    return els.filter((e) => e.id !== outerId && inside(e.bounds, o.bounds))
+    return els.filter((e) => e.id !== outerId && inside(effectiveBoundsOf(e), effectiveBoundsOf(o)))
   }
   let changed = true
   let guard = 0
@@ -877,7 +981,7 @@ function declaredClosure(page) {
       // 定向：pairKey 排序丢失"容器"信息——若 b 包含 a，则交换使 a 为容器、b 为被承载
       const A = byId.get(a)
       const B = byId.get(b)
-      if (A && B && inside(A.bounds, B.bounds)) { const t = a; a = b; b = t }
+      if (A && B && inside(effectiveBoundsOf(A), effectiveBoundsOf(B))) { const t = a; a = b; b = t }
       for (const c of within(b)) {
         const k = [a, c.id].sort().join(' × ')
         if (!decl.has(k)) { decl.add(k); changed = true }

@@ -6,7 +6,8 @@
  */
 import { existsSync } from 'node:fs'
 import { readFile, writeFile, mkdir, readdir, mkdtemp, rm } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
+import { isIP } from 'node:net'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
@@ -18,8 +19,9 @@ import { importPptx } from './pptd/import-pptx.js'
 import { verifyDeck, measuredCrossCheck } from './verify.js'
 import { SCHEMA_REF, scaffoldProject } from './scaffold.js'
 import { applyAutoDeclare } from './autodeclare.js'
-import { listTemplates, templateWorkspace, registerTemplate, materializeTemplate, removeTemplate, userTemplatesDir } from './templates.js'
-import { surgicalPatch } from './surgical.js'
+import { listTemplates, templateWorkspace, registerTemplate, materializeTemplate, removeTemplate, userTemplatesDir, TEMPLATES_DIR } from './templates.js'
+import { surgicalPatch, slideOrderOf } from './surgical.js'
+import { zipRead } from './zips.js'
 import { spliceIntoSource, sliceSource } from './splice.js'
 import { measureLayout } from './measurement.js'
 import { crosscheckReport } from './crosscheck.js'
@@ -30,6 +32,7 @@ import { detectCapabilities, probeOfficeSkills } from './capabilities.js'
 import { runLibreOfficeRender, runOfficeStructureCheck } from './office-qa.js'
 import { imageInfo } from './imgmeta.js'
 import { loadProjectDiag, loadSessionDiag } from './state.js'
+import { runExportGate, gateFailureText, forcedExportNote } from './export-gate.js'
 
 /**
  * 引擎解析（C1 决定，2026-09-04 用户拍板）：
@@ -60,10 +63,22 @@ export function blockedByAudit(quality) {
  */
 export function previewOrigin(ws) {
   if (!ws || typeof ws.port !== 'number') return ''
-  let host = typeof ws.host === 'string' && ws.host ? ws.host : '127.0.0.1'
-  if (/^(0\.0\.0\.0|::|\[?\:\:\]?)$/.test(host)) host = '127.0.0.1'
-  if (/^\[.*\]$/.test(host) && host.includes('::')) return `http://${host}:${ws.port}`
-  return `http://${host}:${ws.port}`
+  let rawHost = typeof ws.host === 'string' && ws.host ? ws.host : '127.0.0.1'
+  // 通配监听地址没有可点击的远端含义：维持旧行为回退本机回环地址。
+  if (/^(0\.0\.0\.0|::|\[?\:\:\]?)$/.test(rawHost)) rawHost = '127.0.0.1'
+  let host = rawHost
+  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1)
+  const zoneAt = host.indexOf('%')
+  const addr = zoneAt >= 0 ? host.slice(0, zoneAt) : host
+  if (isIP(addr) === 6 || addr.includes(':')) {
+    // IPv6 裸地址必须加方括号；zone id 的 % 在 URL 中编码为 %25。
+    host = `[${zoneAt >= 0 ? `${addr}%25${host.slice(zoneAt + 1)}` : addr}]`
+  }
+  // 宿主 0.4.1 webServer 契约：protocol getter 返回 'http:' 或 'https:'（随 TLS 配置，不可由请求头改写）。
+  // 兼容无 protocol 字段的旧桩/测试对象：仅在明确 https 时升级，其余保持 http。
+  const rawProto = typeof ws.protocol === 'string' ? ws.protocol.toLowerCase() : ''
+  const proto = rawProto === 'https:' || rawProto === 'https' || (rawProto === '' && ws.secure === true) ? 'https' : 'http'
+  return `${proto}://${host}:${ws.port}`
 }
 
 /**
@@ -185,14 +200,14 @@ function officialQaNote(file, slides) {
  * 为什么写在这里而不是提示段：兜底是罕见路径，说明只该在真的降级时出现（能力自适应），
  * 且必须如实——官方 `office` 技能（0.3.0 起单技能）在我们这里只当"读取/补充"，不改变"pptd 才是主通道"。
  */
-async function fallbackNote(ctx, r) {
+async function fallbackNote(ctx, r, agent) {
   const src = String(r?.interpreterSource ?? '')
   const where = src.startsWith('bundled')
     ? `捆绑 Python（${r?.interpreter}；自带 python-pptx/lxml/Pillow/XlsxWriter）`
     : `PATH 解释器（${r?.interpreter ?? '?'}）`
   const notes = [`\n解释器：${where}`]
   try {
-    const skills = await probeOfficeSkills(ctx)
+    const skills = await probeOfficeSkills(ctx, { scope: agent })
     if (skills.available) {
       notes.push('本部署提供官方 `office` 技能（同一套捆绑 Python + LibreOffice kit 渲染 + `document_render`/`document_convert`/`document_recalculate` 工具）：'
         + '需要更细的读取/修改或渲染核对时**加载它**。注意它不改变引擎优先级——pptd 才是主通道，本产物是降级结果。')
@@ -232,25 +247,42 @@ export function registerTools(ctx) {
 
   reg({
     name: 'ppt_new',
-    description: '一键生成可跑通全链路的样例 deck 工程（deck.yaml + 4 个页面，含主题 token / 色块衬底 / expectedOverlaps / safeArea 示例）。已存在 deck.yaml 时拒绝覆盖。可用 template=<id> 从内置模板库复制工作区（theme + 母版页）',
+    description: '一键生成可跑通全链路的样例 deck 工程（deck.yaml + 4 个页面，含主题 token / 色块衬底 / expectedOverlaps / safeArea 示例）。已存在 deck.yaml 时拒绝覆盖。可用 template=<id> 复制模板工作区；未传时自动采用会话默认模板（/ppt template；template=none 忽略）。',
     parameters: {
       dir: { type: 'string', required: true, description: '新工程目录（必须为空或不存在 deck.yaml）' },
       name: { type: 'string', description: '工程标题，缺省 my-deck' },
-      template: { type: 'string', description: '内置模板 id（如 business-blue / academic-white / tech-dark / pitch-bold；缺省=示例工程）' },
+      template: { type: 'string', description: '模板 id（如 business-blue 等；缺省=会话默认模板或示例工程；none=忽略会话模板）' },
     },
     output: markdownResult(),
-    async execute({ dir, name, template }) {
+    async execute({ dir, name, template }, exec) {
+      let chosen = typeof template === 'string' ? template.trim() : template
+      let sessionSourced = false
       try {
-        if (template) {
+        let sessionNote = ''
+        if (typeof chosen === 'string' && chosen.toLowerCase() === 'none') chosen = undefined
+        if (chosen === '') chosen = undefined
+        if (chosen === undefined && template === undefined) {
+          const sid = exec?.agent?.session?.id ?? exec?.agent?.id
+          if (sid) {
+            try {
+              const s = await loadSessionDiag(sid)
+              if (s.error) sessionNote = `\n⚠ 会话状态读取异常（未采用默认模板）：${s.error}`
+              else if (s.state?.template) {
+                chosen = s.state.template
+                sessionSourced = true
+                sessionNote = `\nℹ 采用会话默认模板：${chosen}（/ppt template 设定；显式 template=<id> 可覆盖，template=none 可忽略）`
+              }
+            } catch { /* 状态服务不可用：按无默认模板处理 */ }
+          }
+        }
+        if (chosen) {
           // v0.7.0：母版页 = 参考素材（不进门禁）；正式页 = 模板首母版副本（accept 门禁，先 autoDeclare）
-          const { mkdir } = await import('node:fs/promises')
-          await mkdir(dir, { recursive: true })
-          const w = await materializeTemplate(dir, template, { name })
+          const w = await materializeTemplate(dir, chosen, { name })
           const cleanup = w.cleanup ? `\n⚠ 模板自带清理说明：${w.cleanup}` : ''
           const refLine = w.reference?.files?.length
             ? `\n  - 参考层（双轨真相，创作前先看：read_image 看 reference/previews/*.png + 读 reference/audit.yaml——与参考用户给的 ppt 制作完全等价）：${w.reference.files.join('、')}\n`
             : ''
-          return `✓ 已从模板「${w.meta.name ?? template}」生成工作区：${dir}\n`
+          return `✓ 已从模板「${w.meta.name ?? chosen}」生成工作区：${dir}${sessionNote}\n`
             + `  - deck.yaml（模板 theme 已就位；themeConformance=strict 模板一致性门禁；顶部 referenceTemplate 记录参考层）\n`
             + `  - 正式页：${w.formal}（注册进门禁；先跑 ppt_verify autoDeclare=true 声明模板固有有意叠层，剩余错误为模板原文案残留 → 替换内容后自然干净）\n`
             + `  - 参考母版页（_ 前缀，不注册不进门禁）：${w.refs.length ? w.refs.join('、') : '（无）'}\n`
@@ -258,8 +290,9 @@ export function registerTools(ctx) {
             + `下一步：读参考层 → ppt_render → ppt_verify（autoDeclare=true）→ 替换正式页文案 → 逐页制作 → ppt_export`
         }
         const r = await scaffoldProject(dir, { name })
-        return `✓ 已生成样例工程：${r.dir}\n${r.files.map((f) => `  - ${f}`).join('\n')}\n下一步：ppt_check → ppt_render → ppt_verify（应 0 错误）`
+        return `✓ 已生成样例工程：${r.dir}（未指定模板）${sessionNote}\n${r.files.map((f) => `  - ${f}`).join('\n')}\n下一步：ppt_check → ppt_render → ppt_verify（应 0 错误）`
       } catch (error) {
+        if (sessionSourced) return `✗ 会话默认模板「${chosen}」已失效或不存在：${error?.message ?? String(error)}\n请用 /ppt template <id> 重新设定、/ppt template（无参数）清除，或显式传 template=<id> / template=none 重新生成。`
         return `✗ 生成失败：${error?.message ?? String(error)}`
       }
     },
@@ -394,6 +427,11 @@ export function registerTools(ctx) {
             '写法：read_image 看整页参考 → 视觉理解写入 auditYaml（palette/fonts/layout/decorations/pagesReviewed/notes）。',
           ].join('\n')
         }
+        const bundledRoot = resolve(TEMPLATES_DIR)
+        const targetRoot = resolve(t.dir)
+        if (targetRoot === bundledRoot || targetRoot.startsWith(bundledRoot + sep)) {
+          return '✗ 随包模板只读：不能写入 styleAudit（会把改动写进插件包，升级即丢）。请先 ppt_template_add 收纳为你自己的模板再审计。'
+        }
         const a = YAML.parse(auditYaml)
         if (!a || typeof a !== 'object' || Array.isArray(a)) return '✗ styleAudit 必须是 YAML 对象（palette/fonts/layout/decorations/…）'
         const metaFile = join(t.dir, 'template.yaml')
@@ -458,7 +496,7 @@ export function registerTools(ctx) {
     async execute({ id }) {
       try {
         const r = await removeTemplate(id)
-        return `✓ 已从你的模板库删除「${r.id}」\n  - ${r.dir}\n（若这个 id 原本覆盖了随包同名模板，随包那份现在重新可见）`
+        return `✓ 已从你的模板库移入回收站「${r.id}」\n  - 原目录：${r.dir}\n  - 回收站：${r.trashDir ?? '(未记录)'}\n  - 恢复：${r.recover ?? '把回收站目录移回原目录'} \n（若这个 id 原本覆盖了随包同名模板，随包那份现在重新可见）`
       } catch (error) {
         return `✗ 删除失败：${error?.message ?? String(error)}`
       }
@@ -620,8 +658,16 @@ export function registerTools(ctx) {
           const r = await renderDeck(ctx1, {})
           const v = verifyDeck(r.layout)
           const errors = v.errors.length
+          const pairLines = []
+          for (const a of added) {
+            for (const p of a.pairs ?? []) {
+              const tag = p.isNew ? '新增' : '既有'
+              pairLines.push(`  - 第 ${a.page} 页 ${tag}：${p.pair[0]} × ${p.pair[1]} — ${p.reason ? p.reason : '（缺 reason，请补充意图说明）'}`)
+            }
+          }
           const addedNote = added.length
             ? `\n已写入声明：${added.map((a) => `第${a.page}页 +${a.added}对`).join('，')}`
+              + (pairLines.length ? `\n声明清单（每对附意图）：\n${pairLines.join('\n')}` : '')
             : '\n未发现可自动声明的警告级重叠（全部已声明/内容互压/豁免）。'
           return `# 审阅（autoDeclare 后）${addedNote}\n${v.text}\n\n---\n门禁：${errors === 0 ? '✓ 通过' : `✗ ${errors} 个错误（若均为 content-collision，请手工调整布局；声明制不支持内容互压豁免）`}`
         }
@@ -650,6 +696,7 @@ export function registerTools(ctx) {
         }
         let localNote = ''
         let pageScope = null
+        const fullLayout = layout
         if (pagesSel) {
           const before = (layout.pages ?? []).length
           layout = { ...layout, pages: (layout.pages ?? []).filter((p) => pagesSel.has(p.index + 1)) }
@@ -665,7 +712,10 @@ export function registerTools(ctx) {
           const mFile = join(dir, 'preview', 'measured.json')
           if (existsSync(mFile)) {
             const measured = JSON.parse(await readFile(mFile, 'utf8'))
-            const x = measuredCrossCheck(layout, measured)
+            // 实测交叉必须用**全量 layout** 配对（pages= 只是过滤“本次要看的页”，不能拿过滤后的 layout 去和全量 measured 比，
+            // 否则未选中的实测页会被误报为 measured-unpaired）；过滤 finding 按页号在交叉之后做。
+            let x = measuredCrossCheck(fullLayout, measured)
+            if (pagesSel) x = x.filter((f) => f.page == null || pagesSel.has(Number(f.page)))
             const ev = x.filter((f) => ['error', 'warning'].includes(f.severity))
             measuredErrors = x.filter((f) => f.severity === 'error').length
             measuredText = ev.length
@@ -695,17 +745,22 @@ export function registerTools(ctx) {
 
   reg({
     name: 'ppt_export',
-    description: '导出 .pptx。engine 缺省 auto（=pptd 自研主引擎；**图表默认原生可编辑**：`ppt/charts/*.xml` + 内嵌数据工作簿，`chart.render: vector` 可回到矢量拼绘；hard 失败时自动回退 python-pptx 并醒目标注降级）；python-pptx 仅显式指定（其图表同为原生可编辑图表 + 内嵌数据工作簿）。out 支持绝对路径（原样使用）或文件名（相对 deck 目录）。audit 质量档自动追加回读断言（页数/尺寸/最小字号）',
+    description: '导出 .pptx。**硬门禁**：导出前自动重渲并 verify，[✗]/缺失媒体拒绝写出；force=true 可带病输出（醒目标注，不应交付）。engine 缺省 auto（=pptd 自研主引擎；**图表默认原生可编辑**：`ppt/charts/*.xml` + 内嵌数据工作簿，`chart.render: vector` 可回到矢量拼绘；hard 失败时自动回退 python-pptx 并醒目标注降级）；python-pptx 仅显式指定（其图表同为原生可编辑图表 + 内嵌数据工作簿）。out 支持绝对路径（原样使用）或文件名（相对 deck 目录）。audit 质量档自动追加回读断言（页数/尺寸/最小字号），回读失败按未通过交付门禁报告。',
     parameters: {
       dir: dirSchema,
       engine: { type: 'string', enum: ['auto', 'pptd', 'python-pptx'], description: '缺省 auto（=pptd）；python-pptx 需 python 环境' },
       out: { type: 'string', description: '输出文件名（相对 deck 目录）或绝对路径，缺省 out.pptx' },
+      force: { type: 'boolean', description: '缺省 false；true=跳过门禁（醒目标注未通过门禁，仅调试稿）' },
     },
     output: markdownResult(),
-    async execute({ dir, engine, out }, exec) {
+    async execute({ dir, engine, out, force }, exec) {
       try {
         const ctx0 = await loadCtx(dir)
         const outName = out ?? 'out.pptx'
+        // 2026-12-31 §7.5：交付硬门禁——旧实现 ppt_export 完全不调用 verify，带 [✗] 的 deck 也照常写盘。
+        const gate = await runExportGate(ctx0, dir)
+        if (!gate.ok && force !== true) return gateFailureText(gate, { action: '导出' })
+        const forcedNote = !gate.ok && force === true ? forcedExportNote(gate) : ''
         const qdE = await qualityOfDiag(exec?.agent, dir)
         const quality = qdE.quality
         // 引擎：工具参数优先；**缺省时采纳会话/项目档位**（`/ppt engine X` 设的就是它）。
@@ -717,7 +772,7 @@ export function registerTools(ctx) {
           : ''
         const audit = blockedByAudit(quality)
         const withAudit = async (file, extra = '') => {
-          let note = extra
+          let note = extra + forcedNote
           // 质量档回落必须写进导出报告（否则用户以为自己在 audit 档，而额外门禁全都没跑）
           if (qdE.degraded) {
             note += `\n⚠ **质量档降级**：${qdE.reason}\n本轮按 ${qdE.quality} 处理——audit 档的额外门禁（禁 autoDeclare / 强制视觉审阅 / 导出回读断言）**未生效**。`
@@ -732,14 +787,16 @@ export function registerTools(ctx) {
               note += `\nOffice 真渲染审核失败（已降级为 HTML 预览+结构断言）：${e?.message ?? e}`
             }
           }
-          if (!audit) return note
-          return `${note}\n${await auditExportCheck(ctx0, file, ctx0.minFontSize)}`
+          if (!audit) return { text: note, ok: true }
+          const au = await auditExportCheck(ctx0, file, ctx0.minFontSize)
+          return { text: `${note}\n${au.text}`, ok: au.ok }
         }
         if (eff.engine === 'python-pptx' && !eff.allowFallback) {
           const py = findPython()
           if (!py.has) return `⚠ python-pptx 引擎不可用（未检测到带 python-pptx 的解释器）：${py.cmd ? '请给它 pip install python-pptx' : '未找到 python 解释器，也没探测到捆绑 Python'}。可改用默认 pptd 引擎。`
           const r = await runPythonExport(ctx0, outName)
-          return `✓ 已导出（python-pptx 引擎）：${r.file}\n图表为**原生可编辑图表**（带内嵌数据工作簿；与 pptd 默认通路一致——只有 chart.render=vector 才是不可改数据的矢量拼绘）。${await fallbackNote(ctx0, r)}${officialQaNote(r.file, ctx0.pages?.length)}${await withAudit(r.file)}${engineNote}`
+          const au = await withAudit(r.file)
+          return `${au.ok ? '✓ 已导出' : '✗ 已导出但 audit 回读断言未通过（不建议交付）'}（python-pptx 引擎）：${r.file}\n图表为**原生可编辑图表**（带内嵌数据工作簿；与 pptd 默认通路一致——只有 chart.render=vector 才是不可改数据的矢量拼绘）。${await fallbackNote(ctx0, r, exec?.agent)}${officialQaNote(r.file, ctx0.pages?.length)}${au.text}${engineNote}`
         }
         try {
           const r = await exportPptx(ctx0, { out: outName, engine: 'pptd' })
@@ -774,7 +831,16 @@ export function registerTools(ctx) {
           const renderNote = riskyPages.length
             ? `\nP8 真渲染抽查：建议优先覆盖含 table/chart/image/custGeom 的页 → 第 ${riskyPages.join('、')} 页（每类至少一页；audit 档导出自动全页真渲染）`
             : ''
-          return `✓ 已导出（pptd 引擎，${r.slides} 页）：${r.file}${fit}${phNote}${renamedNote}${parityNote}${renderNote}${floorNote}${chartNote}${officialQaNote(r.file, r.slides)}${await withAudit(r.file)}${engineNote}`
+          const au = await withAudit(r.file)
+          const parityOk = r.parity ? r.parity.ok !== false : true
+          const transportIssues = [!parityOk ? '元素 parity 不一致' : '', floorHits ? `${floorHits} 处缩字到下限仍溢出` : '', !au.ok ? 'audit 回读失败' : ''].filter(Boolean)
+          const deliverable = gate.ok && parityOk && floorHits === 0 && au.ok
+          const prefix = !gate.ok
+            ? `⚠ 已强制导出（未通过门禁：${gate.errors.length} 个错误${gate.missing.length ? `、${gate.missing.length} 个缺失媒体` : ''}）——仅供调试/中间稿，不应交付`
+            : deliverable
+              ? '✓ 已导出'
+              : `✗ 已导出但交付门禁未通过（${transportIssues.join('、')}）——产物不建议交付，请修复后重新导出`
+          return `${prefix}（pptd 引擎，${r.slides} 页）：${r.file}${fit}${phNote}${renamedNote}${parityNote}${renderNote}${floorNote}${chartNote}${officialQaNote(r.file, r.slides)}${au.text}${engineNote}`
         } catch (error) {
           // 自动回退链（C1 决定）：auto 且 pptd 硬失败 → 有 python-pptx 则兜底并醒目标注降级（绝不静默）
           if (eff.allowFallback) {
@@ -782,7 +848,8 @@ export function registerTools(ctx) {
             if (py.has) {
               try {
                 const r2 = await runPythonExport(ctx0, outName)
-                return `⚠ pptd 引擎失败，已自动降级 python-pptx（其图表为原生可编辑图表 + 内嵌数据工作簿）：${error?.message ?? error}\n✓ 已导出（python-pptx 兜底）：${r2.file}\n建议排查 pptd 失败原因（见上）或改用质量更高的模式。${await fallbackNote(ctx0, r2)}${officialQaNote(r2.file, ctx0.pages?.length)}${await withAudit(r2.file)}`
+                const au2 = await withAudit(r2.file)
+                return `⚠ pptd 引擎失败，已自动降级 python-pptx（其图表为原生可编辑图表 + 内嵌数据工作簿）：${error?.message ?? error}\n${au2.ok ? '✓ 已导出' : '✗ 已导出但 audit 回读断言未通过（不建议交付）'}（python-pptx 兜底）：${r2.file}\n建议排查 pptd 失败原因（见上）或改用质量更高的模式。${await fallbackNote(ctx0, r2, exec?.agent)}${officialQaNote(r2.file, ctx0.pages?.length)}${au2.text}`
               } catch (e2) {
                 return `✗ pptd 失败（${error?.message ?? error}）且 python-pptx 兜底也失败：${e2?.message ?? e2}`
               }
@@ -799,27 +866,36 @@ export function registerTools(ctx) {
 
   reg({
     name: 'ppt_splice',
-    description: '保真交付（v0.15.0，反馈二 A3/A9 ★★）：把工作区某一页**替换进源 .pptx**——保留源母版/布局（横幅/页脚原样）、保留该页备注关系；**其余页条目逐字节不变（SHA256 自动自证）**。该页引用的全部部件按 rels 搬运（图片/图表/内嵌工作簿），并在写出前做 OPC 关系闭包自检（含图表页不再产出打不开的文件，2026-10-23 P0 修复）。适用"编辑既有精美 PPT 的某一页"场景（整册近似重渲会伤其他页，A4）。输出 = 整册副本（仅目标页被替换）——与手工 zip 手术等价，一次命令',
+    description: '保真交付（v0.15.0，反馈二 A3/A9 ★★）：把工作区某一页**替换进源 .pptx**——保留源母版/布局（横幅/页脚原样）、保留该页备注关系；**其余页条目逐字节不变（SHA256 自动自证）**。该页引用的全部部件按 rels 搬运（图片/图表/内嵌工作簿），并在写出前做 OPC 关系闭包自检（含图表页不再产出打不开的文件，2026-10-23 P0 修复）。适用"编辑既有精美 PPT 的某一页"场景（整册近似重渲会伤其他页，A4）。输出 = 整册副本（仅目标页被替换）——与手工 zip 手术等价，一次命令。**硬门禁**：目标页 [✗]/缺失媒体拒绝写出；force=true 仅调试中间稿。',
     parameters: {
       dir: { type: 'string', required: true, description: '工作区目录（含 deck.yaml——被替换页的内容真相）' },
       source: { type: 'string', required: true, description: '源 .pptx 绝对路径（用户原稿）' },
       page: { type: 'number', required: true, description: 'deck 页号（1 基）——用工作区第几页替换' },
       sourcePage: { type: 'number', description: '源 .pptx 中要被替换的页号（缺省 = page）' },
       out: { type: 'string', description: '输出 .pptx：绝对路径原样；相对路径相对 dir（deck 工作区目录）；缺省 <源>-spliced.pptx' },
+      force: { type: 'boolean', description: '缺省 false；true=跳过门禁（醒目标注未通过门禁，仅调试稿）' },
     },
     output: markdownResult(),
     async execute(args) {
       try {
+        const pageNo = Number(args.page)
+        const ctx0 = await loadCtx(args.dir)
+        const gate = await runExportGate(ctx0, args.dir, { pageFilter: Number.isFinite(pageNo) ? [pageNo] : null })
+        if (!gate.ok && args.force !== true) return gateFailureText(gate, { action: '单页替换' })
+        const forced = !gate.ok && args.force === true ? forcedExportNote(gate) : ''
         const r = await spliceIntoSource({
           deckDir: args.dir, source: args.source,
-          page: Number(args.page), sourcePage: args.sourcePage !== undefined ? Number(args.sourcePage) : Number(args.page),
+          page: pageNo, sourcePage: args.sourcePage !== undefined ? Number(args.sourcePage) : pageNo,
           out: args.out,
         })
+        const renamed = r.mediaRenamed?.length
+          ? `；同名不同字节改名避让 ${r.mediaRenamed.length} 个（${r.mediaRenamed.map((x) => `${x.from}→${x.to}`).join('、')}）`
+          : ''
         return [
-          `✓ 已替换并写出：${r.out}`,
+          forced ? `⚠ 已强制替换并写出（未通过门禁，不应交付）：${r.out}` : `✓ 已替换并写出：${r.out}`,
           `  - 目标页：源第 ${r.replaced.sourcePage} 页 ← deck 第 ${r.replaced.deckPage} 页（${r.replaced.slide}）`,
           `  - 其余条目：${r.unchangedCount} 个 SHA256 与源逐字节一致（${r.changed.length ? `变更：${r.changed.join('、')}` : '零非预期变更'}）`,
-          `  - 媒体：新增 ${r.mediaAdded} / 复用源同名 ${r.mediaReused}；备注关系：${r.notesKept ? '保留' : '（源该页无备注）'}`,
+          `  - 媒体：新增 ${r.mediaAdded} / 同字节复用源同名 ${r.mediaReused}${renamed}；备注关系：${r.notesKept ? '保留' : '（源该页无备注）'}`,
           r.partsAdded > r.mediaAdded ? `  - 随页部件：${r.partsAdded - r.mediaAdded} 个（图表/内嵌工作簿等，按 rels 全量搬运）` : '',
           r.relsClosed === false ? '  - ✗ OPC 关系闭包自检未通过（不应发生，请反馈插件团队）' : '  - OPC 关系闭包：✓ 无悬空引用/部件',
           `  - 源母版/布局/主题：原样保留（横幅/页脚不动）；若需"单页独立版"→ 下一步 ppt_slice source=... page=...`,
@@ -878,35 +954,52 @@ export function registerTools(ctx) {
 
   reg({
     name: 'ppt_patch',
-    description: '手术模式（v0.10.0，候选 B）：以模板 .pptx 为底版做"结构精确贴模板"——模板页的文本/表格槽被工作区内容替换（只改 <a:t>，rPr/几何/渐变/字体/图片全部原样保留），其余页内容逐字节不变（sha256 验证）。**适用**：按模板做的成品要"看起来就是模板原样"（双轨参考只解决风格，手术解决结构保真）。**限制（v1）**：只替换文本形状+表格；组合内文本/图片不动；deck 页数超过模板页数的多出页不注入（警告）；表格行数超出模板的警告。与 ppt_export 互不影响——常规导出仍走 PPTD 渲染',
+    description: '手术模式（v0.10.0，候选 B）：以模板 .pptx 为底版做"结构精确贴模板"——模板页的文本/表格槽被工作区内容替换（只改 <a:t>，rPr/几何/渐变/字体/图片全部原样保留），其余页内容逐字节不变（sha256 验证）。**适用**：按模板做的成品要"看起来就是模板原样"（双轨参考只解决风格，手术解决结构保真）。**限制（v1）**：只替换文本形状+表格；组合内文本/图片不动；deck 页数超过模板页数的多出页不注入（警告）；表格行数超出模板的警告。**硬门禁**：deck [✗]/缺失媒体拒绝写出；force=true 仅调试中间稿。与 ppt_export 互不影响——常规导出仍走 PPTD 渲染',
     parameters: {
       template: { type: 'string', required: true, description: '模板 .pptx 绝对路径（优先用工作区 reference/template.pptx——双轨真相层）' },
       dir: { type: 'string', required: true, description: '工作区目录（含 deck.yaml；页面内容为内容真相）' },
       out: { type: 'string', description: '输出 .pptx：绝对路径原样；相对路径相对 dir；缺省 <dir>/out-surgical.pptx' },
       map: { type: 'string', description: '页映射 JSON（可选）：{"1":3,"2":1} 模板页号(1-based)→deck 页号(1-based)；缺省=序号对齐' },
+      force: { type: 'boolean', description: '缺省 false；true=跳过门禁（醒目标注未通过门禁，仅调试稿）' },
     },
     output: markdownResult(),
-    async execute({ template, dir, out, map }) {
+    async execute({ template, dir, out, map, force }) {
       try {
         let pageMap = {}
         if (map) {
           pageMap = JSON.parse(map)
           if (!pageMap || typeof pageMap !== 'object' || Array.isArray(pageMap)) return '✗ map 必须是 JSON 对象：{"模板页号": "deck 页号"}'
         }
+        const ctx0 = await loadCtx(dir)
+        // 只对**实际会写入模板的 deck 页**过门禁：与 surgicalPatch 同一套生效 map（参数优先，其次 deck.yaml.surgicalMap，否则序号对齐）；
+        // deck 多出的页不会写入、模板多出的页原样保留；patch 也不嵌入 deck 媒体（不检查缺失媒体）。
+        const tplZip = zipRead(await readFile(template))
+        const tplOrder = slideOrderOf(tplZip)
+        const effMap = Object.keys(pageMap).length ? pageMap : (ctx0.deck?.surgicalMap ?? {})
+        const used = new Set()
+        for (let ti = 0; ti < tplOrder.length; ti++) {
+          const pn = effMap[ti + 1] !== undefined ? Number(effMap[ti + 1]) : (ti < ctx0.pages.length ? ti + 1 : null)
+          if (Number.isFinite(pn) && pn >= 1 && pn <= ctx0.pages.length) used.add(pn)
+        }
+        const gate = await runExportGate(ctx0, dir, { pageFilter: [...used], checkMedia: false })
+        if (!gate.ok && force !== true) return gateFailureText(gate, { action: '手术替换' })
+        const forced = !gate.ok && force === true ? forcedExportNote(gate) : ''
         // out 的路径解析统一在库层（相对路径相对 deckDir；绝对路径原样）——2026-10-23 P1：
         // 旧实现把用户给的相对 out 直接丢给 writeFile，落点变成宿主进程 cwd（可能是 harness/profile 目录）。
         const r = await surgicalPatch({ template, deckDir: dir, out, map: pageMap })
         const lines = [
-          `✓ 手术完成：${r.out}（模板 ${r.templateSlides} 页 / deck ${r.deckPages} 页）`,
+          forced ? `⚠ 已强制手术完成（未通过门禁，不应交付）：${r.out}（模板 ${r.templateSlides} 页 / deck ${r.deckPages} 页）` : `✓ 手术完成：${r.out}（模板 ${r.templateSlides} 页 / deck ${r.deckPages} 页）`,
           '',
           '页处理：',
           ...r.pages.map((p) => `  - 模板第 ${p.index} 页 [${p.action}]${p.fields ? ` 替换字段 ${p.fields}${p.cleared ? `（含清空 ${p.cleared}）` : ''}` : ''}${p.tableCells ? ` 表格 cell ${p.tableCells}` : ''}${p.note ? ` ${p.note}` : ''}`),
           `替换统计：文本字段 ${r.fields} / 表格 cell ${r.tableCells}`,
           `完整性验证（未手术条目解包内容 sha256 与模板一致性）：${r.verify.identical}/${r.verify.total} ✓${r.verify.mismatched ? ` ✗ 不一致：${r.verify.details.join(', ')}` : ''}`,
+          ...((r.unmatchedSlots?.length || r.unmatchedItems?.length) ? [`未匹配：模板槽 ${r.unmatchedSlots?.length ?? 0} 个 / deck 元素 ${r.unmatchedItems?.length ?? 0} 个（不会写入模板，详见警告）`] : []),
           ...(r.warnings.length ? ['', '⚠ 警告：', ...r.warnings.map((w) => `  - ${w}`)] : []),
           '',
           '下一步（可选）：ppt_visual 对成品 Office 真渲染审核（确认视觉 = 模板原样 + 内容已换）。',
         ]
+        if (forced) lines.splice(1, 0, forced.trim())
         return lines.join('\n')
       } catch (error) {
         return `✗ 手术失败：\n${errText(error)}`
@@ -963,26 +1056,42 @@ async function listPreviewFiles(dir) {
   return { html }
 }
 
-async function shotOne(edge, htmlPath, outPng, size, scale) {
+export async function shotOne(edge, htmlPath, outPng, size, scale) {
   await mkdir(dirname(outPng), { recursive: true })
   const url = pathToFileURL(htmlPath).href
-  const profileDir = join(tmpdir(), `dsh-ppt-shot-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
-  await new Promise((resolve, reject) => {
-    const child = spawn(edge, [
-      '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-      // Edge 159+ 的 compat-layer 重启动会让父进程抢跑 exit 0（截图还没写完）；跳过它，等真正出图再退出
-      '--edge-skip-compat-layer-relaunch',
-      '--hide-scrollbars', '--force-device-scale-factor=' + scale,
-      `--user-data-dir=${profileDir}`, '--disk-cache-size=1', '--disable-application-cache',
-      `--window-size=${size.width},${size.height}`,
-      `--screenshot=${outPng}`,
-      url,
-    ], { stdio: 'ignore', windowsHide: true })
-    child.on('exit', (code) => code === 0 ? resolve() : reject(new Error(`Edge 退出码 ${code}`)))
-    child.on('error', reject)
-    setTimeout(() => { child.kill('SIGKILL'); reject(new Error('Edge 截图超时')) }, 60000)
-  })
-  return profileDir
+  const profileDir = await mkdtemp(join(tmpdir(), 'dsh-ppt-shot-'))
+  let child = null
+  let timer = null
+  try {
+    await new Promise((resolvePromise, rejectPromise) => {
+      child = spawn(edge, [
+        '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+        // Edge 159+ 的 compat-layer 重启动会让父进程抢跑 exit 0（截图还没写完）；跳过它，等真正出图再退出
+        '--edge-skip-compat-layer-relaunch',
+        '--hide-scrollbars', '--force-device-scale-factor=' + scale,
+        `--user-data-dir=${profileDir}`, '--disk-cache-size=1', '--disable-application-cache',
+        `--window-size=${size.width},${size.height}`,
+        `--screenshot=${outPng}`,
+        url,
+      ], { stdio: 'ignore', windowsHide: true })
+      const finish = (fn, value) => {
+        if (timer) { clearTimeout(timer); timer = null }
+        fn(value)
+      }
+      child.on('exit', (code) => finish(code === 0 ? resolvePromise : rejectPromise, code === 0 ? undefined : new Error(`Edge 退出码 ${code}`)))
+      child.on('error', (e) => finish(rejectPromise, e))
+      timer = setTimeout(() => {
+        try { child.kill('SIGKILL') } catch { /* 进程可能已退出 */ }
+        finish(rejectPromise, new Error('Edge 截图超时'))
+      }, 60000)
+    })
+  } finally {
+    if (timer) { clearTimeout(timer); timer = null }
+    if (child && child.exitCode === null && child.signalCode === null) {
+      try { child.kill('SIGKILL') } catch { /* 进程可能已退出 */ }
+    }
+    await rm(profileDir, { recursive: true, force: true }).catch(() => {})
+  }
 }
 
 function findEdge() {
@@ -1043,12 +1152,13 @@ async function auditExportCheck(ctx, file, minFontSize) {
     const fontText = minFontSize == null ? '—' : `${minSz / 100}pt ≥ ${minFontSize}pt`
     const fontNote = minFontSize == null ? '（无强制下限——下限按用户指令）' : ''
     const fontOk = minFontSize == null ? true : minSz / 100 >= minFontSize
+    const pagesOk = slideCount === ctx.pages.length
     const lines = [
-      `audit 回读断言（产物 OOXML）：页数 ${slideCount}/${ctx.pages.length} ${slideCount === ctx.pages.length ? '✓' : '✗'}；尺寸 ${(cx / 12700).toFixed(0)}×${(cy / 12700).toFixed(0)}pt（期望 ${ctx.size.width}×${ctx.size.height}）${sizeOk ? '✓' : '✗'}；最小字号 ${fontText}（下限 ${minFontSize != null ? minFontSize + 'pt' : '未设置'}）${fontOk ? '✓' : '✗'}${fontNote}`,
+      `audit 回读断言（产物 OOXML）：页数 ${slideCount}/${ctx.pages.length} ${pagesOk ? '✓' : '✗'}；尺寸 ${(cx / 12700).toFixed(0)}×${(cy / 12700).toFixed(0)}pt（期望 ${ctx.size.width}×${ctx.size.height}）${sizeOk ? '✓' : '✗'}；最小字号 ${fontText}（下限 ${minFontSize != null ? minFontSize + 'pt' : '未设置'}）${fontOk ? '✓' : '✗'}${fontNote}`,
     ]
-    return lines.join('\n')
+    return { ok: pagesOk && sizeOk && fontOk, text: lines.join('\n') }
   } catch (e) {
-    return `audit 回读断言失败（无法校验产物）：${e?.message ?? e}`
+    return { ok: false, text: `audit 回读断言失败（无法校验产物）：${e?.message ?? e}` }
   }
 }
 

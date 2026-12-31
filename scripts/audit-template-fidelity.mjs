@@ -2,9 +2,10 @@
  * 模板导入保真审计：源 pptx（XML 逐页）vs 导入模板工程（yaml）同口径对比。
  * 输出每套的逐页差异表 + 汇总保真率与主要失真类别，落盘 docs/fidelity-report.md。
  *
- * 【2026-09-18 状态（1.0.4）】本脚本默认源目录 `桌面/ppt模板库` **已不存在**，它审计的那 4 套模板
- * 也已从随包发行物移除。保留本脚本是因为它是 docs/fidelity-report.md 里那些结论的**复现工具**——
- * 要再跑，需自备原始 pptx 并把那 4 套收纳回 `templates/<id>/`（来源见 docs/03 的 1.0.4 记录）。
+ * 【2026-09-18 状态（1.0.4）】历史审计用的 4 套导入模板已从随包发行物移除；默认源目录改为
+ * `templates/_source-pptx`（可用 env PPT_TEMPLATE_LIBRARY 或 argv[2] 指定）。保留本脚本是因为它是
+ * docs/fidelity-report.md 里那些结论的**复现工具**——要再跑，需自备原始 pptx、通过 env PPT_TEMPLATE_MAP
+ * 提供"源文件名→模板 id"映射，并把模板收纳回 `templates/<id>/`。
  */
 import { join, dirname, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,13 +16,10 @@ import { resolveDeck } from '../lib/pptd/schema.js'
 import { templateWorkspace } from '../lib/templates.js'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const SRC = process.argv[2] ?? 'C:/Users/11867/Desktop/ppt模板库'
-const SRC_TO_TPL = {
-  '实用毕业设计论文答辩PPT模板.pptx': '实用毕业设计论文答辩ppt模板',
-  '极简实用部门工作总结PPT模板.pptx': '极简实用部门工作总结ppt模板',
-  '深蓝质感论文答辩PPT模板.pptx': '深蓝质感论文答辩ppt模板',
-  '简约商务.pptx': '简约商务',
-}
+const SRC = process.argv[2] ?? process.env.PPT_TEMPLATE_LIBRARY ?? join(root, 'templates', '_source-pptx')
+// 源 pptx 文件名 → 模板 id 的映射由 env JSON 提供（不把历史模板名写死在发布脚本里）：
+//   PPT_TEMPLATE_MAP='{"your-source.pptx":"your-template-id"}' node scripts/audit-template-fidelity.mjs [源目录]
+const SRC_TO_TPL = process.env.PPT_TEMPLATE_MAP ? JSON.parse(process.env.PPT_TEMPLATE_MAP) : {}
 
 const report = []
 report.push('# 模板导入保真审计报告（v0.7.1 对照）\n')

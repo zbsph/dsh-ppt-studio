@@ -29,6 +29,7 @@ if (!existsSync(join(root, 'lib', 'pptd', 'loss-audit.js'))) {
   console.error('✗ 缺 lib/pptd/loss-audit.js —— 先跑 `node scripts/build.mjs`（本脚本测 lib 产物，与 smoke 同口径）')
   process.exit(1)
 }
+process.env.PPT_STUDIO_SKIP_IMPORT_RENDER = '1' // 合成夹具不做 Office COM 真渲染（避免依赖/耗时；真渲染回归在 smoke/e2e）
 const { auditLoss, auditLossFromBuffer, lossAuditLine, LOSS_AUDIT_FILE } = await import(libFile('pptd', 'loss-audit.js'))
 const { importPptx } = await import(libFile('pptd', 'import-pptx.js'))
 const { zipWrite, zipRead } = await import(libFile('zips.js'))
@@ -155,9 +156,9 @@ function dirtyPptx() {
   }
 }
 
-const EXPECT_DIRTY = { animation: 2, effect: 3, hyperlink: 3, transition: 1, smartart: 1, media: 4, gradient: 3 }
-const EXPECT_DIRTY_VISIBLE = { animation: 2, effect: 3, hyperlink: 3, transition: 1, smartart: 1, media: 4, gradient: 2 }
-const CATEGORY_IDS = ['animation', 'effect', 'hyperlink', 'transition', 'smartart', 'media', 'gradient']
+const EXPECT_DIRTY = { animation: 2, effect: 3, hyperlink: 3, transition: 1, smartart: 1, media: 4, gradient: 3, chart: 0, 'picture-fill': 0, table: 0, 'image-crop': 0, transform: 0, layout: 0 }
+const EXPECT_DIRTY_VISIBLE = { animation: 2, effect: 3, hyperlink: 3, transition: 1, smartart: 1, media: 4, gradient: 2, chart: 0, 'picture-fill': 0, table: 0, 'image-crop': 0, transform: 0, layout: 0 }
+const CATEGORY_IDS = ['animation', 'effect', 'hyperlink', 'transition', 'smartart', 'media', 'gradient', 'chart', 'picture-fill', 'table', 'image-crop', 'transform', 'layout']
 const cat = (r, id) => r.categories.find((c) => c.id === id)
 
 // ── 跑 ────────────────────────────────────────────────────────────────────
@@ -171,7 +172,7 @@ try {
   section('A. 反例：干净 deck（含真实噪声源）→ 0 命中（防误报）')
   const clean = auditLossFromBuffer(cleanBuf, { source: 'clean.pptx' })
   check('total === 0 且 clean === true', clean.total === 0 && clean.clean === true, JSON.stringify(clean.counts))
-  check('7 个类别齐全、顺序固定、计数全 0', JSON.stringify(clean.categories.map((c) => c.id)) === JSON.stringify(CATEGORY_IDS) && CATEGORY_IDS.every((id) => cat(clean, id).count === 0))
+  check('13 个类别齐全、顺序固定、计数全 0', JSON.stringify(clean.categories.map((c) => c.id)) === JSON.stringify(CATEGORY_IDS) && CATEGORY_IDS.every((id) => cat(clean, id).count === 0))
   check('空 <a:effectLst/>（页面 + 主题 effectStyleLst×3）不计为阴影', cat(clean, 'effect').count === 0 && !clean.categories.some((c) => c.evidence.some((e) => /theme/.test(e.part))))
   check('干净源稿报告文案 = 一行"未发现"，且不出现手术建议', lossAuditLine(clean).includes('未发现') && !lossAuditLine(clean).includes('ppt_splice'), lossAuditLine(clean))
 

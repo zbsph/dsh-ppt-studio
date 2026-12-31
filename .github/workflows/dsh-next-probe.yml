@@ -25,17 +25,17 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 24.22.3
       - name: Install dsh CLI @next (advisory only)
         shell: bash
         run: npm install -g "@deepseek-ai/dsh@next"
       - name: Install pnpm
-        run: npm install -g pnpm@11
+        run: npm install -g pnpm@11.21.0
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: 'Probe: bundle install self-check (same assertions as CI install-path)'
         run: npm run test:bundle
       - name: Report current target vs probed version

@@ -1,7 +1,7 @@
 ---
 name: ppt-studio-diagram-matrix
 description: 矩阵/象限：行列网格 + 表头（cols/rowLabels/colLabels），每格一张卡，表头与轴说明写清。
-whenToUse: 矩阵、象限、行列网格 + 表头——需要画这类图时加载；先读 skills/ppt-studio-diagram/mechanisms.md
+whenToUse: 矩阵、象限、行列网格 + 表头——需要画这类图时加载；先加载 `ppt-studio-diagram` 总纲技能（其 mechanisms.md 在技能 resourceBase 内）
 ---
 # 矩阵（matrix）· 手画配方
 

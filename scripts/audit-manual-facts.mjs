@@ -32,6 +32,7 @@ const src = {
   schema: read(join('src', 'pptd', 'schema.js')),
   svgCharts: read(join('src', 'pptd', 'svgCharts.js')),
   exportPptx: read(join('src', 'pptd', 'export-pptx.js')),
+  layout: read(join('src', 'pptd', 'layout.js')),
   renderHtml: read(join('src', 'pptd', 'render-html.js')),
   tools: read(join('src', 'tools.js')),
   index: read(join('src', 'index.js')),
@@ -109,10 +110,11 @@ const mentionedCmds = new Set([...all.matchAll(/\/ppt\s+([a-z-]+)/g)].map((m) =>
 const ghostCmds = [...mentionedCmds].filter((c) => !realCmds.has(c))
 check('/ppt 子命令真实存在', ghostCmds.length === 0, ghostCmds.length ? `不存在：${ghostCmds.join('、')}` : `手册用到 ${[...mentionedCmds].join('/')}；命令面共 ${realCmds.size} 个`)
 
-const floorM = src.exportPptx.match(/Math\.max\((\d+),\s*Math\.round\(origSize \*\s*([\d.]+)\)\)/)
+// 1.3.0 同源重构：缩字决策/下限常量集中到 layout.js autoFitOf()，export-pptx 消费同一 fitFontSize（旧正则查 exportPptx 会假红）
+const floorM = src.layout.match(/Math\.max\((\d+),\s*Math\.round\(origSize \*\s*([\d.]+)\)\)/) ?? src.exportPptx.match(/Math\.max\((\d+),\s*Math\.round\(origSize \*\s*([\d.]+)\)\)/)
 const floorPt = Number(floorM?.[1])
 const floorPct = Math.round(Number(floorM?.[2]) * 100)
-check('缩字下限常量 = 手册所写 max(6pt, 60%)', new RegExp(`max\\(${floorPt}pt, ${floorPct}% 原字号\\)`).test(manual), `export-pptx.js: Math.max(${floorPt}, Math.round(origSize * ${floorM?.[2]}))`)
+check('缩字下限常量 = 手册所写 max(6pt, 60%)', new RegExp(`max\\(${floorPt}pt, ${floorPct}% 原字号\\)`).test(manual), `layout.js/export-pptx.js: Math.max(${floorPt}, Math.round(origSize * ${floorM?.[2]}))`)
 
 check('缺省页面尺寸 960×540 / 1px=1pt（手册所写）', /size \?\? \{ width: 960, height: 540 \}/.test(src.verify) && /960x540/.test(src.schema), 'verify.js verifyDeck(): size ?? {width:960,height:540}；schema.js 顶部注释')
 
@@ -282,7 +284,13 @@ check('copy §7 与导出器一致：讲稿会写进 pptx 备注页（双向断�
   notesHonest && /notesSlides\//.test(src.exportPptx), `export-pptx.js 备注部件 ${(src.exportPptx.match(/notesSlides\//g) ?? []).length} 处；手册${notesHonest ? '说会导出' : '未说会导出'}`)
 
 const presetDrift = existsSync(join(root, 'agent-presets', 'ppt', 'agent.cordis.yml'))
-check('预设副本仍在（check-preset.mjs 负责逐行比对）', presetDrift, 'agent-presets/ppt/agent.cordis.yml 存在，`npm run test:preset` 比对随包 standard')
+check('预设副本仍在（check-preset.mjs 负责逐行比对）', presetDrift, 'agent-presets/ppt/agent.cordis.yml 存在，`npm run test:preset` 比对随包 ptc（智能体模式）')
+check('答疑手册说明智能体模式（PTC）调用约定：run_code + tools.ppt_*（仅 run_code 直接可调）',
+  /tools\.ppt_\*/.test(manual) && /run_code/.test(manual) && /UNKNOWN_TOOL/.test(manual),
+  `手册含 tools.ppt_*: ${/tools\.ppt_\*/.test(manual)}｜run_code: ${/run_code/.test(manual)}｜UNKNOWN_TOOL: ${/UNKNOWN_TOOL/.test(manual)}`)
+const refUsesDollarPrefix = /fill: "\$colors\./.test(SCHEMA_REF)
+check('SCHEMA_REF 不再教错颜色引用（应为 $primary 而不是 $colors.primary）', !refUsesDollarPrefix,
+  refUsesDollarPrefix ? '仍含 fill: "$colors.' : '颜色引用示例已纠正；PTC 约定=' + /tools\.ppt_\*/.test(SCHEMA_REF))
 
 // 触发纪律（2026-09-15 用户反馈）：答疑手册曾被"开工时"加载——因为它的 description/whenToUse
 // 把"如何开始 / 模型不确定某一 DSL 写法"写成了触发条件（对正在做 PPT 的人是恒真条件）。

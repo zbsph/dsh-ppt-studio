@@ -2,10 +2,12 @@
 
 在 DeepSeek Harness 里说需求，它把 PPT 做出来：先定大纲和版式，再逐页制作，每页过一遍自动检查，最后交付一个能用 PowerPoint 打开、继续改的 `.pptx`。
 
-当前版本 **1.2.9**，安装包约 **1.0 MB**（1.0.3 及更早的版本是 35 MB，因为随包带着 4 套没人用过的导入模板，1.0.4 把它们删了）。
+当前版本 **1.3.0**（适配 DSH 0.4.1-alpha.1 的默认「智能体模式」），安装包约 **1.0 MB**（1.0.3 及更早的版本是 35 MB，因为随包带着 4 套没人用过的导入模板，1.0.4 把它们删了）。
 
 **隔离是默认的**：装好之后，这套能力**只出现在「PPT 工作室」预设里**，其他预设与"没装插件"完全一样（§1.6）。
 新建会话时选「PPT 工作室」即可；预设提供的是"完整工作台"——人格 + 22 个工具 + `/ppt` 命令 + 17 本内置技能（4 本手册 + 13 本复杂图）+ 工作流提示段。
+
+**底座是「智能体模式」**：DSH 0.4.1 默认会话模式是 `ptc`（旧 `standard` 改名「传统模式」并默认隐藏）。「PPT 工作室」预设 = 随装 `ptc` 预设的全量副本 + PPT 人格/自定位行；模型直接能调的只有 `run_code`，22 个 `ppt_*` 工具是 `run_code` 程序里自动生成的 SDK 绑定 `tools.ppt_*`（例：`inspect(await tools.ppt_schema({}))`）。`/ppt` 命令仍是可直接使用的斜杠命令。
 
 ---
 
@@ -13,7 +15,7 @@
 
 ### 1.1 需要什么
 
-一台能跑 `dsh web` 的机器，或者 **DeepSeek Harness 桌面端**（桌面端见 §1.7，装法不同）。宿主版本要求 **DSH `^0.4.0-alpha.1` + Node.js `^24.22.3 || >=26.13.1`**（`engines.dsh` / `engines.node` 声明的范围）。本包 **1.2.9** 按 **0.4.0-alpha.1**（桌面端实测；CLI 以 npm `@alpha` 标签同版）适配并同步了随装 standard 预设；仍停留在旧宿主（0.3.0-rc.1 及以前）的请继续用 **1.2.8**。Office、Edge/Chrome、python-pptx 都是**可选增强**：没有它们插件照常工作，只是真渲染、截图、兜底引擎这些能力自动降级，交付说明里会写明。
+一台能跑 `dsh web` 的机器，或者 **DeepSeek Harness 桌面端**（桌面端见 §1.7，装法不同）。宿主版本要求 **DSH `^0.4.1-alpha.1` + Node.js `^24.22.3 || >=26.13.1`**（`engines.dsh` / `engines.node` 声明的范围）。本包 **1.3.0** 按 **0.4.1-alpha.1** 适配，预设与提示词基线改为默认的**智能体模式**（`ptc` 预设，PTC 根注册表 + `run_code` + 生成 TypeScript SDK），不再是旧 `standard`；旧宿主 0.4.0-alpha.1 请继续用 **1.2.9**，0.3.0-rc.1 及以前用 **1.2.8**。Office、Edge/Chrome、python-pptx 都是**可选增强**：没有它们插件照常工作，只是真渲染、截图、兜底引擎这些能力自动降级，交付说明里会写明。
 
 ### 1.2 一条命令（默认走 npm）
 
@@ -36,10 +38,10 @@ dsh plugin --profile web add dsh-ppt-studio
 dsh plugin --profile web add <粘贴那条资产 URL>
 ```
 
-资产名形如 `dsh-ppt-studio-<版本>-<YYYYMMDD-HHmm>-<构建戳前 8 位>.tgz`：版本、构建时间、构建内容的前 8 位哈希。页面会保留历次构建，所以**按上传时间取最新那条**。懒得翻页面就用这行拿名字（把 `<版本>` 换成当前 tag，例如 `v1.2.8`）：
+当前发布流程（`docs/14` §8.2）产出的资产名是 `dsh-ppt-studio-<版本>.tgz`（例如 `dsh-ppt-studio-1.3.0.tgz`）；旧的带构建时间戳资产仍保留在历次 Release 页面。按目标版本取资产即可；懒得翻页面就用这行拿名字（把 `<tag>` 换成当前版本，例如 `v1.3.0`）：
 
 ```powershell
-gh release view v1.2.9 --json assets --jq '.assets | sort_by(.createdAt) | last | .name'
+gh release view v1.3.0 --json assets --jq '.assets[] | select(.name | endswith(".tgz")) | .name'
 ```
 
 也可以直接装仓库地址，产物和 tgz 一样（`lib/` 已入库）：
@@ -48,7 +50,7 @@ gh release view v1.2.9 --json assets --jq '.assets | sort_by(.createdAt) | last 
 dsh plugin --profile web add https://github.com/zbsph/dsh-ppt-studio
 ```
 
-> 为什么资产名不固定：同一个 URL 用 `--clobber` 覆盖内容后，pnpm 会复用本地旧副本，`dsh plugin add <同一 URL>` 不会重新下载（2026-09-15 实测，`--force` 也绕不过）。把构建哈希写进文件名，URL 必变，升级才真的换字节。
+> 资产名说明：当前发版流程（`docs/14` §8.2）用 `npm pack` 产出 `dsh-ppt-studio-<版本>.tgz`，每版一个资产；早期（2026-09-15 起的一段时间）曾把构建时间/哈希写进文件名以绕开同一 URL 的 pnpm 缓存，旧资产仍留在历次 Release 页面。升级请安装目标版本对应的资产，不要覆盖同一 URL 的内容。
 
 ### 1.3 装完怎么确认
 
@@ -91,7 +93,7 @@ dsh plugin --profile web remove @dsh-external/dsh-ppt-studio
 下载 `.tgz`，解压到任意目录，然后跑安装器：
 
 ```powershell
-tar -xzf dsh-ppt-studio-<版本>-<构建时间>-<构建戳>.tgz -C D:\plugins
+tar -xzf dsh-ppt-studio-<版本>.tgz -C D:\plugins
 node D:\plugins\package\scripts\install.mjs
 # 自定义 DSH_HOME：加 --prefix <你的 .dsh 目录>
 # 指定安装规格：--spec <URL|目录>；跳过预设资产校验：--no-preset
@@ -106,6 +108,8 @@ node D:\plugins\package\scripts\install.mjs
 **默认就是隔离的**：装完之后，**其他预设完全不受影响**——看不到 `ppt_*` 工具、看不到那 17 本内置技能，
 也不会被注入任何 PPT 工作流提示段；只有在「PPT 工作室」预设里才有完整能力面（22 个工具 + `/ppt` + 17 本内置技能 + 工作流）。
 要切换：新建会话时选「PPT 工作室」；已经开着的会话也可以直接切预设，工具会立刻出现。
+
+**在智能体模式里怎么用**：本预设的 29 条组合行完整复制随装 `ptc`（智能体模式）预设并追加 PPT 人格/自定位行。因此模型**只能直接调用 `run_code`**；22 个 `ppt_*` 工具与宿主工具一起出现在 `run_code` 的 TypeScript SDK 中，写作 `tools.ppt_schema`、`tools.ppt_verify` 等，用 `inspect(...)` 查看返回值。内置工作流提示、`ppt_schema` 速查、答疑手册与复杂图总纲都写明了这条调用约定；`/ppt` 命令仍可直接使用。若只看到 `run_code` 而没有直接罗列 `ppt_*` 工具，是智能体模式的正常形态，**不代表插件没装上**。
 
 怎么做到的（一句话）：插件声明预设时，会给自己那份组合**追加一行自定位行**——内容是本包入口的**绝对 `file://` 地址**，
 于是预设的常驻组合会把插件再挂一次，那一次的工具/技能/提示段全部注册在**预设作用域**里。
@@ -245,13 +249,13 @@ ppt_new(dir=D:\demo, template=business-blue)   # 物化成工作区
 
 ```text
 ppt_template_add pptx=D:\我的模板.pptx        # 入库（可给多份，逐个来）
-ppt_template_remove id=我的模板                # 删掉（只能删你自己加的）
+ppt_template_remove id=我的模板                # 移到回收站（只能删你自己加的；可手动移回）
 ppt_templates                                # 看清单：你的 + 随包的分别列出
 ```
 
-你的模板库在 `<DSH_HOME>/ppt-studio/templates/`（没设 `DSH_HOME` 时就是 `~/.dsh/ppt-studio/templates/`；Windows：`C:\Users\<你>\.dsh\ppt-studio\templates`）。它**不在插件包里**，所以升级插件不会丢；随包那 4 套是只读的，删不掉（删了升级也会回来，不如不删）。入库之后，你自己的模板和随包模板在清单里同等可选，而且按上面的政策，**你给的模板优先级最高**——要用它就直接说。
+你的模板库在 `<DSH_HOME>/ppt-studio/templates/`（没设 `DSH_HOME` 时就是 `~/.dsh/ppt-studio/templates/`；Windows：`C:\Users\<你>\.dsh\ppt-studio\templates`）。它**不在插件包里**，所以升级插件不会丢；删除自建模板会移入 `<DSH_HOME>/ppt-studio/trash/templates/`（返回恢复路径，可手动移回），不再立即永久删除；随包那 4 套是只读的，删不掉（删了升级也会回来，不如不删），`ppt_template_styleaudit` 也不会改写随包模板。入库之后，你自己的模板和随包模板在清单里同等可选，而且按上面的政策，**你给的模板优先级最高**——要用它就直接说。
 
-> **1.0.4 变更**：随包不再带 4 套"从真实 PPT 导入"的重型模板（实用毕业设计论文答辩、极简实用部门工作总结、深蓝质感论文答辩、简约商务）。它们合计 46.2 MB，占安装包 96%，实际从未被用过。想找回来：从 [v1.0.3 的资产](https://github.com/zbsph/dsh-ppt-studio/releases/tag/v1.0.3) 里取 `package/templates/<id>/`，或从 git 历史取 `git show v1.0.3:templates/<id>/...`（注意 `previews/` 是 Office 渲染产物，没进 git，只在资产里）。放回 `templates/` 就能用。
+> **1.0.4 变更**：随包不再带 4 套"从真实 PPT 导入"的重型模板（具体名称从略）。它们合计 46.2 MB，占安装包 96%，实际从未被用过。想找回来：从 [v1.0.3 的资产](https://github.com/zbsph/dsh-ppt-studio/releases/tag/v1.0.3) 里取 `package/templates/<id>/`，或从 git 历史取 `git show v1.0.3:templates/<id>/...`（注意 `previews/` 是 Office 渲染产物，没进 git，只在资产里）。放回 `templates/` 就能用。
 
 ---
 
@@ -274,6 +278,8 @@ ppt_visual(pptx=<spliced 产物>, pages="15")          # 抽查这页真实观�
 ```
 
 改一页别用"整册重新导出"：近似稿重渲会顺手改坏其他页的观感。`ppt_splice` 只替换目标页，其余条目逐字节不变，它会自己打印 SHA256 校验结果。
+
+**交付门禁是硬的**：`ppt_export` / `ppt_patch` / `ppt_splice` 在写盘前自动按最新 deck 重新渲染并运行 `verify`——存在 `[✗]` 错误或缺失媒体时会**拒绝写出**（返回修复清单，不再生成带病文件）。确实需要带病输出调试稿/中间稿时显式传 `force=true`，报告会醒目标注"未通过门禁、不应交付"。`ppt_export` 的 parity 回读、auto-fit 缩字到下限仍溢出、audit 回读断言失败也会把结果判为未通过交付门禁。**auto-fit 不会绕过默认硬门禁**：verify 报 `text-overflow` 的页即使用缩字可救也仍被拦截；确实要输出自动缩字的调试稿请显式传 `force=true`（会醒目标注，并保留 auto-fit/floorHit 报告）。`ppt_splice` 同名但内容不同的媒体会改名避让（不再误复用源包旧图），`ppt_patch` 未匹配的模板槽/deck 元素会列出警告。
 
 ---
 
@@ -298,7 +304,7 @@ ppt_visual(pptx=<spliced 产物>, pages="15")          # 抽查这页真实观�
 度量偏保守，宁可误报不可漏报。按提示加宽容器、精简文案，或在语义断点显式 `\n` 换行。想确认到底溢没溢，跑 `ppt_measure` 用浏览器实测复核（实测是终审）。
 
 **预览链接 404。**
-路由由「PPT 工作室」会话挂载时注册。确认当前会话是 PPT 工作室；进去之后链接就有了。
+路由由「PPT 工作室」会话挂载时注册。确认当前会话是 PPT 工作室；进去之后链接就有了。升级后旧预览链接也会 404：预览 token 改为每次随机会话生成的 32 位随机值（不再由目录可预测计算），重新 `ppt_preview` 即可；预览路由现在只允许 GET/HEAD 并带 CSP/nosniff 等安全头，`.meta.json` 不再可被直接访问。
 
 **没有 Edge / 没有 Office 还能用吗？**
 能。截图、实测、真渲染会自动降级并标注，HTML 预览和结构检查照常。交付说明里会写"未经视觉审阅"。
@@ -315,7 +321,7 @@ python-pptx 兜底引擎 / 显式指定引擎产出的同样是**原生可编辑
 不该出现（2026-09-14 修）。旧版本导入的工程重新 `ppt_import` 一次即可。
 
 **报告里出现"质量档降级"？**
-你的工程状态文件（`state.json`）损坏或读不出来，插件按 standard 继续跑，audit 档的额外检查这一轮没生效。修好文件或重跑 `/ppt quality audit`。2026-09-18 起这类回落会明说，之前是静默的。
+你的工程状态文件（`state.json`）损坏或读不出来，插件按 standard 质量档继续跑，audit 档的额外检查这一轮没生效。修好文件或重跑 `/ppt quality audit`。2026-09-18 起这类回落会明说，之前是静默的。
 
 **装的时候下载超时？**
 网络抖动时在 `~/.dsh/profiles/web/.npmrc` 里加这几行，然后重跑：
@@ -346,17 +352,18 @@ v1.0.0 修订前旧引擎的结构 bug（graphicFrame 里嵌了 `<a:xfrm>`，Pow
 **升级 DSH 之后「PPT 工作室」选不出来，或者切过去就报错？**
 先分清是"预设漂移"还是"宿主换了预设机制"，两者的修法不同：
 
-- **内容漂移**：本插件的预设是随包 standard 预设的副本，只加了一处有意差异（persona 人格，理由写在 `agent-presets/ppt/agent.cordis.yml` 顶部，白名单在 `scripts/check-preset.mjs`）。上游改预设（改配置、加行、停用行）而副本没跟，会话行为就会不一致。发生过两次：`0.1.5-rc.2` 把 persona 从 `text` 改成必填的 `prefix`；`0.1.6-alpha.2` 删掉了 `dsh-workflow-worker-thread`、把 `tool-ralph` 改成默认停用、新增 `tool-plugin-manager`。修法是拿到修好的版本后重跑安装，或者单独跑 `node scripts/check-preset.mjs` 看漂移。
-- **机制变更**：`0.1.7` 换了预设的交付方式（磁盘目录 → 注册表声明，见 §1.6），参照物文件也从 `dsh-agent-presets/presets/standard/agent.cordis.yml` 换成了 `dsh-web-app/presets/standard.patch.yml`。本包 1.0.7 起已适配；`check-preset.mjs` 两种格式都认，认到哪种会在输出第一屏写明。
+- **内容漂移**：自 1.3.0 起，本预设是随装**智能体模式** `ptc` 预设（`dsh-web-app/presets/ptc.patch.yml`）的全量副本（29 条组合行），只加了一处有意差异（persona 人格 + `run_code`/`tools.ppt_*` 约定，理由写在 `agent-presets/ppt/agent.cordis.yml` 顶部，白名单在 `scripts/check-preset.mjs`）。上游改预设（改配置、加行、停用行）而副本没跟，会话行为就会不一致：`check-preset.mjs` 对**漂移、缺行**都会失败（缺行不再只是警告——0.4.1 的 `tool-cua` 曾因此漏同步）。修法是拿到修好的版本后重跑安装，或者单独跑 `node scripts/check-preset.mjs --require`。
+- **机制变更**：`0.1.7` 换了预设的交付方式（磁盘目录 → 注册表声明，见 §1.6），参照物文件从旧 `agent.cordis.yml` 换成了 `dsh-web-app/presets/<preset>.patch.yml`。0.4.1 起默认模式是 `ptc`，旧 `standard` 改名「传统模式」（`availability: legacy`、默认隐藏）；本包 1.3.0 已切到 `ptc` 基线，`check-preset.mjs` 仍兼容旧格式但会拒绝拿非 `ptc` 的 modern 预设当参照。
 - **完全看不到这个预设**：调一次 `ppt_state`，看 `presetDelivery` 字段——它会写明是否已声明、以及失败原因（例如宿主没装配 `agentPresets` 注册表）。这比翻日志可靠。
+- **只看到 `run_code`、没有直接看到 `ppt_*` 工具**：这是智能体模式的正常形态。22 个 `ppt_*` 工具是 `run_code` 程序里的 SDK 绑定 `tools.ppt_*`；工作流提示、「PPT 工作室」人格与 `ppt_state` 自检都按此约定工作。
 
-**插件对外只交付三样东西**：`ppt_*` 工具面 + `/ppt` 命令面、工作流提示段、内置技能（17 本）。都挂在插件实例上，卸载即净。想确认技能通道：调一次 `ppt_state`，`manualSkill` 会报注册与可见状态（`skills` 字段逐本列出）。
+**插件对外只交付三样东西**：`ppt_*` 工具面 + `/ppt` 命令面、工作流提示段、内置技能（17 本）。都挂在插件实例上，卸载即净。智能体模式下工具面以 `run_code` 的 SDK 绑定 `tools.ppt_*` 出现。想确认技能通道：调一次 `ppt_state`，`manualSkill` 会报注册与可见状态（`skills` 字段逐本列出；隔离模式下也按当前 agent 的 scope 正确判断，不再误报 MISSING）。
 
 ---
 
 ## 6. 环境要求与已知边界
 
-**环境**：DSH web `0.4.0-alpha.1`（Windows 主机实测；COM/Edge 探测路径按 Windows 写的，macOS/Linux 未验证）。路径与中间层一律 UTF-8，也兼容 WPS 导出的 UTF-16 文件。
+**环境**：DSH web/桌面端 `0.4.1-alpha.1`（Windows 主机实测；COM/Edge 探测路径按 Windows 写的，macOS/Linux 未验证）。路径与中间层一律 UTF-8，也兼容 WPS 导出的 UTF-16 文件。
 
 **支持的元素**：text / shape / line / image / table / chart。
 
@@ -382,6 +389,8 @@ v1.0.0 修订前旧引擎的结构 bug（graphicFrame 里嵌了 `<a:xfrm>`，Pow
 ## 7. 参考：中间层 DSL
 
 整个工程就是 `deck.yaml` + `pages/*.yaml` + `media/`。渲染、检查、导出都读这一份，1px = 1pt，原点在左上，默认 960×540。
+
+> **智能体模式调用约定**：以下 DSL 由 PPTD 工具处理；在智能体模式里用 `run_code` 调用 `tools.ppt_*`（例：`inspect(await tools.ppt_schema({}))`）。`ppt_schema` 的返回也带同样的约定。
 
 ```yaml
 version: 1
@@ -423,7 +432,7 @@ elements:
     elementType: shape
     kind: roundRect           # 也可以是 rightArrow / diamond / flowchartProcess / custGeom …
     bounds: [60, 60, 400, 200]
-    fill: "$colors.primary"   # 或 {color, alpha}、{type: gradient, stops: [...], angle}
+    fill: "$primary"          # $ + theme.colors 的键名（不是 $colors.primary）；或 {color, alpha}、{type: gradient, stops: [...], angle}
     line: {color: "#FFFFFF", width: 1}
 ```
 
@@ -464,13 +473,15 @@ ppt_visual                  # Office 真渲染复核（有 Office 时；audit �
 
 ## 9. 参考：工具一览
 
-**创作链**：`ppt_schema`（语法速查）、`ppt_new`（生成示例工程）、`ppt_check`（结构校验）、`ppt_render`（渲染 HTML + `layout.json`）、`ppt_verify`（布局检查，支持 `autoDeclare` / `measured` / `pages` 局部审阅）、`ppt_shot`（截图，`overview=true` 出整览）、`ppt_measure`（浏览器实测）、`ppt_crosscheck`（内容审阅材料包）、`ppt_preview`（对话内预览链接）。
+**智能体模式调用约定**：模型直接可调用的只有 `run_code`；下面 22 个 `ppt_*` 工具都是 `run_code` 程序内的 SDK 绑定，调用写作 `tools.ppt_schema({...})`、`tools.ppt_verify({...})` 等，并用 `inspect(...)` 查看结果。`/ppt` 命令不需要经过 `run_code`。
+
+**创作链**：`ppt_schema`（语法速查）、`ppt_new`（生成示例工程；未传 template 时自动采用会话默认模板，template=none 忽略）、`ppt_check`（结构校验）、`ppt_render`（渲染 HTML + `layout.json`）、`ppt_verify`（布局检查，支持 `autoDeclare` / `measured` / `pages` 局部审阅；autoDeclare 输出逐对声明清单与意图）、`ppt_shot`（截图，`overview=true` 出整览）、`ppt_measure`（浏览器实测）、`ppt_crosscheck`（内容审阅材料包）、`ppt_preview`（对话内预览链接）。
 
 **输入链**：`ppt_import`（pptx → 工程 + 参考层）、`ppt_visual`（Office 逐页真渲染）、`ppt_media`（图片尺寸格式）。
 
-**交付链**：`ppt_export`（导出 pptx，默认 pptd 引擎）、`ppt_patch`（贴模板手术）、`ppt_splice`（替换进原稿）、`ppt_slice`（裁单页）。
+**交付链**：`ppt_export`（导出 pptx，默认 pptd 引擎；**交付硬门禁**：`[✗]`/缺失媒体拒绝写出，`force=true` 才可带病输出并醒目标注）、`ppt_patch`（贴模板手术；同样过门禁，未匹配槽会警示）、`ppt_splice`（替换进原稿；按目标页过门禁，同名异字节媒体改名避让）、`ppt_slice`（裁单页）。
 
-**模板链**：`ppt_templates`（清单与预览）、`ppt_template_add`（收纳自己的模板）、`ppt_template_styleaudit`（写/看模板的视觉审计缓存）。
+**模板链**：`ppt_templates`（清单与预览）、`ppt_template_add`（收纳自己的模板）、`ppt_template_remove`（只删用户模板库里的自建模板；移入回收站可手动恢复）、`ppt_template_styleaudit`（写/看模板的视觉审计缓存；拒绝改写随包模板）。
 
 **状态链**：`ppt_status`、`ppt_state`。
 
@@ -483,20 +494,27 @@ ppt_visual                  # Office 真渲染复核（有 Office 时；audit �
 ```bash
 node scripts/build.mjs          # 免 tsc：src → lib 复制（纯 ESM JS，源码即产物）
 npm run test:fast               # 【每条改动默认跑】廉价跨切面守卫 + 按改动文件选影响面（实测：只改文档 ≈8s）
-npm test                        # 【批次边界/发版】全量门禁：build + LF 守卫（文本 LF + 二进制魔数）+ smoke（354 断言）+ 预设自检（--self-test）+ 常驻 prompt 成本门禁（≈5.5min）
+npm test                        # 【批次边界/发版】全量门禁：build + LF 守卫（文本 LF + 二进制魔数）+ smoke（363 断言）+ 预设自检（--self-test）+ 常驻 prompt 成本门禁（≈5.5min）
 npm run test:release            # 【发版】全量 + e2e + 隔离矩阵 + 原生图表 + 损失审计 + 安装自证（COM 相关串行、其余并行，本机实测 ≈5.3min）
 npm run test:map:audit          # 防"孤儿分节"：每个 smoke 分节都必须能被影响面选中
 npm run check:eol               # 发行字节守卫：跟踪文本必须全 LF + 跟踪二进制魔数有效（--fix 只修 LF）
 npm run fresh                   # 用户视角终验：干净克隆 npm test + 真装一遍
 npm run test:bundle             # 安装路径自证：隔离 DSH_HOME + 真 dsh plugin add + dump-config
-npm run test:preset             # 预设自检：本预设 vs 随包 standard 逐行比对（DSH 升级后必跑）
+npm run test:preset             # 预设自检：本预设 vs 随包 ptc（智能体模式）逐行比对（DSH 升级后必跑）
 npm run check:lib               # lib/ 必须逐字节等于 src/
 node scripts/preflight-1.0.mjs  # 发布前预检（11 断言）
 node scripts/e2e-1.0.mjs        # 端到端（13 断言：真浏览器测量 + 真 Office 渲染 + splice/slice）
-node scripts/audit-manual-facts.mjs   # 手册事实审计：逐条核对"手册 vs 源码"（39 条）
+node scripts/audit-manual-facts.mjs   # 手册事实审计：逐条核对"手册 vs 源码"（41 条）
+node scripts/verify-import-fidelity.mjs   # 导入保真回归（合成 OOXML 金样：组合/渐变 alpha/图片填充/继承样式/表格/损失审计）
+node scripts/verify-parity.mjs            # 预览/校验/导出同源 + measured 绑定（71 断言）
+node scripts/verify-gates.mjs             # 交付硬门禁（export/patch/splice + force）与会话默认模板
+node scripts/verify-security.mjs          # 预览路由/模板回收站/原子写/装配竞态安全回归（60 断言）
+node scripts/verify-silent-data.mjs       # autoDeclare/splice/surgical/blocks/旋转/换行/text×text 回归（66 断言）
+node scripts/check-supply-chain.mjs       # 供应链守卫：lockfile/npm ci/pnpm/Node/Actions SHA/peer 下限
+node scripts/check-package.mjs --strict-sensitive  # 打包内容 + 隐私/技能维护命令严格扫描（发布门禁）
 ```
 
-**"干净检出"才算验收**。`.github/workflows/ci.yml` 在 ubuntu 和 windows 上各自干净检出后跑 `npm test`，并在 windows 上真跑一遍用户会敲的那条命令。这条规矩来自两次真实事故：Windows 干净克隆是 CRLF（Git for Windows 默认 `core.autocrlf=true`），按 `\n` 做的文本手术会**静默失效**；没有 Office 的机器上，整页预览断言必红，而预览本来就是 PowerPoint COM 渲染出来的。现在 `.gitattributes` 把检出字节钉成 LF，`normalizeText()` 兜住手改过的 CRLF/BOM 文件，Office 和浏览器相关的断言一律显式降级为跳过、且保持断言总数恒定。同一条守卫现在也校验**跟踪二进制的文件头**（PNG 另外验证 IHDR 宽高）：4 套模板预览图曾因一次文本脚本被整批写坏（2026-10-23 修复）。
+**"干净检出"才算验收**。`.github/workflows/ci.yml` 在 ubuntu 和 windows 上各自干净检出后跑 `npm test`（PR 与 main 同一门槛；依赖用 `npm ci` + 提交的 `package-lock.json`），并在 windows 的 `real-host` job 真装钉版 DSH/pnpm 跑 `check-preset --require` 与 `verify-preset-scope --strict`（含 `system/message` 写回/读回断言），main/手动再跑安装链与 `release-checks`；所有 Actions 固定 commit SHA。这条规矩来自两次真实事故：Windows 干净克隆是 CRLF（Git for Windows 默认 `core.autocrlf=true`），按 `\n` 做的文本手术会**静默失效**；没有 Office 的机器上，整页预览断言必红，而预览本来就是 PowerPoint COM 渲染出来的。现在 `.gitattributes` 把检出字节钉成 LF，`normalizeText()` 兜住手改过的 CRLF/BOM 文件，Office 和浏览器相关的断言一律显式降级为跳过、且保持断言总数恒定。同一条守卫现在也校验**跟踪二进制的文件头**（PNG 另外验证 IHDR 宽高）：4 套模板预览图曾因一次文本脚本被整批写坏（2026-10-23 修复）。
 
 **改完代码让本机跑上新版**（都要重启 `dsh web`，profile bundle 不热更）：
 
@@ -508,7 +526,7 @@ npm run sync -- --local   # 日常迭代：只在本机跑刚构建的字节，�
 
 **发版 = 按 `docs/14` §8.2 执行（顺序不能换）**：
 
-1. **发版前检查**：`npm test` 全绿 + `npm run verify:package` + `npm run verify:products`（本机专用，需 Office）。
+1. **发版前检查**：`npm test` 全绿 + `npm run verify:package:strict`（打包内容 + 隐私/维护命令严格扫描）+ `npm run verify:products`（需 Office；PNG 目录用 `PPT_PRODUCTS_DIR` 指定，默认严格失败、`--allow-skip` 仅本地）+ `npm run test:release`（严格模式，Office 不可用项需显式 `--allow-skip`/`PPT_STUDIO_ALLOW_SKIP_OFFICE=1` 并计 SKIP 不计 PASS）。
 2. **版本与日志**：`package.json` 的 version、`docs/03` 的正式版本条目（含已知限制）；提交并推 `main`。
 3. **打标签**：`git tag -a v<版本> -m "<一句话>"` + `git push origin v<版本>`。**只推 tag 不会发布。**
 4. **创建 GitHub Release（附发版 tgz）——这一步才触发发布**：

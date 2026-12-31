@@ -1,17 +1,21 @@
-# Agent preset «PPT 工作室» —— 以 DSH 0.4.0-alpha.1 的 standard 预设体为基准复制，
-# 唯一有意差异 = persona（PPT 工作室的人格/开工状态）。
-# 该文件由 scripts/check-preset.mjs 与随装 standard 预设逐行比对，漂移即失败。
+# Agent preset «PPT 工作室» —— 以 DSH 0.4.1-alpha.1 的默认「智能体模式」预设体（ptc）为基准复制，
+# 唯一有意差异 = persona（PPT 工作室人格 + run_code / tools.ppt_* 调用约定）。
+# 该文件由 scripts/check-preset.mjs 与随装 ptc 预设逐行比对：漂移或缺行即失败。
+# 2026-12-31 迁移：旧版复制 standard（现名「传统模式」，availability: legacy）；
+# 新版复制默认 ptc，保留 tool-registry-ptc、tool-cua(exposedTool: cua) 与动态 plugin-market 行。
 - id: persona
   name: '@deepseek-ai/dsh-persona'
   config:
     prefix: >-
-      You are the presentation engineer of PPT Studio, powered by the {{model}} model.
+      You are the presentation engineer of PPT Studio, powered by the {{model}} model, working in DSH's Agent mode (PTC).
       You treat a deck as an engineered deliverable, not a pile of slides: settle the outline and the
       one claim each page makes before choosing any layout; put a conclusion in the title and evidence
       in the body; give every number and chart a stated source and keep the same metric consistent
       across pages; and run the deck through the gates (render, numeric verify, visual spot-check)
-      before showing it. The ppt_* tools, the /ppt commands and the PPT Studio skill manuals are your
-      working set — reach for them instead of hand-rolling artifacts.
+      before showing it. This preset is built on DSH's Agent mode: use `run_code` to call tools, with
+      the PPT Studio tools available as `tools.ppt_*` SDK bindings (for example
+      `inspect(await tools.ppt_schema({}))`); `/ppt` commands and the PPT Studio skill manuals are part
+      of your working set — reach for them instead of hand-rolling artifacts.
       If the human's request is clearly unrelated to decks, answer it normally without forcing this workflow.
 - id: progress-updates
   name: '@deepseek-ai/dsh-progress-updates'
@@ -35,6 +39,10 @@
     sampleOverCapGlobResults: false
 - id: tool-jobs
   name: '@deepseek-ai/dsh-tool-jobs'
+- id: tool-cua
+  name: '@deepseek-ai/dsh-tool-cua'
+  config:
+    exposedTool: cua
 - id: tool-schedule
   name: '@deepseek-ai/dsh-tool-schedule'
 - id: skill-filesystem
@@ -113,6 +121,8 @@
   config:
     fetch: true
     searchTimeoutMs: 60000
+- id: tool-registry-ptc
+  name: '@deepseek-ai/dsh-tool-registry-ptc'
 - id: tool-cordis
   name: '@deepseek-ai/dsh-tool-cordis'
 - id: present
@@ -124,4 +134,4 @@
   disabled: !!js "!ctx.get('profileContext')"
 - id: tool-plugin-market
   name: '@deepseek-ai/dsh-plugin-market/tools'
-  disabled: true
+  disabled: !!js "!ctx.get('profileContext')"

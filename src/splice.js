@@ -196,7 +196,7 @@ function closureOfSlide(slideKey, slideXml, relsXml, keys) {
 
 /**
  * 把 deck 第 deckPage 页替换进 source.pptx 的第 sourcePage 页。
- * @returns { out, sourcePages, deckPages, replaced, unchangedCount, changed, mediaAdded, partsAdded, mediaReused, notesKept, relsClosed }
+ * @returns { out, sourcePages, deckPages, replaced, unchangedCount, changed, mediaAdded, partsAdded, mediaReused, mediaRenamed, notesKept, relsClosed }
  */
 export async function spliceIntoSource({ deckDir, source, page, sourcePage = page, out }) {
   const zbuf = await readFile(source)
@@ -216,40 +216,16 @@ export async function spliceIntoSource({ deckDir, source, page, sourcePage = pag
   const base = maxRelId(src.slideRels)
   let rewritten = bundle.slideXml
   const addedRels = []
-  const mediaNames = []
+  const mediaRenamed = []
   const isImage = (p) => p.kind === 'part' && /\/image$/.test(p.type)
   const imageParts = bundle.parts.filter(isImage)
   const otherParts = bundle.parts.filter((p) => !isImage(p))
-  imageParts.forEach((m, i) => {
-    const newId = `rId${base + 1 + i}`
-    rewritten = rewriteRid(rewritten, m.id, newId)
-    const name = m.part.split('/').pop()
-    mediaNames.push(name)
-    addedRels.push(`    <Relationship Id="${newId}" Type="${m.type}" Target="../media/${name}"/>`)
-  })
-
-  // 媒体：同名已存在 → 复用源条目（零改动）；否则新增（数据来自导出包/deck media/占位图）
   const partsToAdd = []
   let mediaReused = 0
-  const seenCts = new Set((decodeXml(z.get('[Content_Types].xml') ?? '') ?? '').match(/<Default\s+[^>]*Extension="([^"]+)"/g)?.map((s) => s.match(/Extension="([^"]+)"/)[1].toLowerCase()) ?? [])
-  let newCt = z.has('[Content_Types].xml') ? decodeXml(z.get('[Content_Types].xml')) : '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>'
-  let ctChanged = false
-  for (const name of mediaNames) {
-    const key = 'ppt/media/' + name
-    if (z.has(key)) { mediaReused++; continue }
-    const hit = imageParts.find((m) => m.part.split('/').pop() === name)
-    partsToAdd.push([key, hit?.data ?? TINY_PNG])
-    const ext = (name.split('.').pop() ?? '').toLowerCase()
-    if (ext && !seenCts.has(ext)) {
-      const ct = ext === 'png' ? 'image/png' : (ext === 'jpg' || ext === 'jpeg') ? 'image/jpeg' : ext === 'gif' ? 'image/gif' : ext === 'emf' ? 'image/x-emf' : 'application/octet-stream'
-      newCt = newCt.replace(/<\/Types>\s*$/, `<Default Extension="${ext}" ContentType="${ct}"/>\n</Types>`)
-      seenCts.add(ext)
-      ctChanged = true
-    }
-  }
-
-  // P0-1：其余部件（图表 / 内嵌工作簿 / 其它外链）连同它们的二级 rels 一起搬进源包，
-  // 并按源包已有名字避让重命名（chart1.xml 在源包里可能已存在）。
+  // 1.3.0：媒体按 **sha256 内容** 判定同名复用。
+  // 旧实现只看源包是否已有 `ppt/media/<basename>` ⇒ 工作区替换了同名图片时，
+  // slide 关系仍指向源包旧文件：成品显示旧图，报告却写 mediaReused、其余 SHA 全绿。
+  // used/alloc 提前到媒体阶段：同名不同字节时分配避让部件名。
   const used = new Set(z.keys())
   const alloc = (preferred) => {
     const i = preferred.lastIndexOf('.')
@@ -257,12 +233,48 @@ export async function spliceIntoSource({ deckDir, source, page, sourcePage = pag
     const ext = i > 0 ? preferred.slice(i) : ''
     let name = preferred
     let n = 2
-    // 同时避让"部件名"与"它自己的 .rels 部件名"（源包里可能残留同名 rels）
+    // 同时避让“部件名”与“它自己的 .rels 部件名”（源包里可能残留同名 rels）
     while (used.has(name) || used.has(relsKeyOf(name))) name = `${stem}-splice${n++}${ext}`
     used.add(name)
     used.add(relsKeyOf(name))
     return name
   }
+  const seenCts = new Set((decodeXml(z.get('[Content_Types].xml') ?? '') ?? '').match(/<Default\s+[^>]*Extension="([^"]+)"/g)?.map((s) => s.match(/Extension="([^"]+)"/)[1].toLowerCase()) ?? [])
+  let newCt = z.has('[Content_Types].xml') ? decodeXml(z.get('[Content_Types].xml')) : '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>'
+  let ctChanged = false
+  const ensureDefaultContentType = (partKey) => {
+    const ext = (partKey.split('.').pop() ?? '').toLowerCase()
+    if (ext && !seenCts.has(ext)) {
+      const ct = ext === 'png' ? 'image/png' : (ext === 'jpg' || ext === 'jpeg') ? 'image/jpeg' : ext === 'gif' ? 'image/gif' : ext === 'emf' ? 'image/x-emf' : 'application/octet-stream'
+      newCt = newCt.replace(/<\/Types>\s*$/, `<Default Extension="${ext}" ContentType="${ct}"/>\n</Types>`)
+      seenCts.add(ext)
+      ctChanged = true
+    }
+  }
+  imageParts.forEach((m, i) => {
+    const newId = `rId${base + 1 + i}`
+    rewritten = rewriteRid(rewritten, m.id, newId)
+    const name = m.part.split('/').pop()
+    const preferredKey = 'ppt/media/' + name
+    const srcData = z.get(preferredKey)
+    const same = !!srcData && sha256(srcData) === sha256(m.data)
+    let targetName = name
+    if (srcData && same) {
+      mediaReused++ // 内容相同 → 真正复用源条目（零改动）
+    } else {
+      // 同名但字节不同（或源包没有）→ 新增/改名，绝不把旧字节留在关系目标里。
+      const targetKey = srcData ? alloc(preferredKey) : preferredKey
+      if (!used.has(targetKey)) { used.add(targetKey); used.add(relsKeyOf(targetKey)) }
+      partsToAdd.push([targetKey, m.data ?? TINY_PNG])
+      ensureDefaultContentType(targetKey)
+      if (srcData) mediaRenamed.push({ from: preferredKey, to: targetKey, relId: newId })
+      targetName = targetKey.split('/').pop()
+    }
+    addedRels.push(`    <Relationship Id="${newId}" Type="${m.type}" Target="../media/${targetName}"/>`)
+  })
+
+  // P0-1：其余部件（图表 / 内嵌工作簿 / 其它外链）连同它们的二级 rels 一起搬进源包，
+  // 并按源包已有名字避让重命名（chart1.xml 在源包里可能已存在）。
   const addOverride = (part, ct) => {
     const pn = '/' + part
     if (String(newCt).includes(`PartName="${pn}"`)) return
@@ -340,6 +352,7 @@ export async function spliceIntoSource({ deckDir, source, page, sourcePage = pag
     mediaAdded: partsToAdd.filter(([k]) => k.startsWith('ppt/media/')).length,
     partsAdded: partsToAdd.length,
     mediaReused,
+    mediaRenamed,
     notesKept,
     relsClosed: closure.ok,
   }

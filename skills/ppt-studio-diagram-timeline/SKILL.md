@@ -1,7 +1,7 @@
 ---
 name: ppt-studio-diagram-timeline
 description: 时间轴/里程碑：水平主轴 + 圆点 + 上下交替标签；轴说明与关键里程碑的高亮取舍。
-whenToUse: 时间轴、里程碑（水平轴 + 上下交替标签）——需要画这类图时加载；先读 skills/ppt-studio-diagram/mechanisms.md
+whenToUse: 时间轴、里程碑（水平轴 + 上下交替标签）——需要画这类图时加载；先加载 `ppt-studio-diagram` 总纲技能（其 mechanisms.md 在技能 resourceBase 内）
 ---
 # 时间轴（timeline）· 手画配方
 

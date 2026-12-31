@@ -8,9 +8,9 @@
  *   failed to apply loader entry persona: invalid config: - $.prefix missing required value
  * 而单测/契约核对都发现不了——因为坏的是**预设行配置**，不是插件代码。
  *
- * 本脚本逐行比对"我们的预设"与"随包 standard 预设"：
+ * 本脚本逐行比对"我们的预设"与"随包 ptc 预设"（智能体模式；标准/传统模式 standard 不再是基线）：
  *   - 两边都有、但 config 不一致 → FAIL（就是本轮这类漂移）
- *   - 只存在于随包 standard 的行 → WARN（我们可能漏了新版新增行）
+ *   - 只存在于随包 ptc 的行 → FAIL（缺行 = 已不是全量副本；旧实现只 WARN，漏过 0.4.1 的 tool-cua）
  *   - 只存在于我们的行 → INFO（预期：人格那一行是有意差异）
  *
  * ── 2026-09-24 适配 DSH 0.1.7-rc.1：**参照物的位置和格式都变了** ────────────────────
@@ -94,7 +94,7 @@ if (badVars.length > 0) {
 }
 
 /** 参照物的相对路径（相对 DSH 安装根）：新格式与旧格式各一条。 */
-const REF_MODERN = join('node_modules', '@deepseek-ai', 'dsh-web-app', 'presets', 'standard.patch.yml')
+const REF_MODERN = join('node_modules', '@deepseek-ai', 'dsh-web-app', 'presets', 'ptc.patch.yml')
 const REF_LEGACY = join('node_modules', '@deepseek-ai', 'dsh-agent-presets', 'presets', 'standard', 'agent.cordis.yml')
 
 /** DSH 安装根候选：DSH_CHECKOUT → npm 全局 → DSH_HOME/profiles/<profile>/。 */
@@ -147,6 +147,17 @@ const rowsOf = (file, kind) => {
   }
   throw new Error(`${file} 里没有找到 \`- insert:\` 的 preset 声明（config.plugins）——上游格式又变了？`)
 }
+/** modern 参照的 preset 元数据（必须是 id=ptc：避免拿错成 standard/chat 预设却静默通过）。 */
+const modernPresetConfig = (file) => {
+  const doc = YAML.parse(readFileSync(file, 'utf8'))
+  const list = Array.isArray(doc) ? doc : [doc]
+  for (const patch of list) {
+    for (const row of Array.isArray(patch?.insert) ? patch.insert : []) {
+      if (Array.isArray(row?.config?.plugins)) return row.config
+    }
+  }
+  return null
+}
 const norm = (v) => JSON.stringify(v ?? null)
 
 const ref = refPin !== null
@@ -157,7 +168,7 @@ if (ref === null && !existsSync(oursPath)) {
   process.exit(1)
 }
 if (ref === null) {
-  console.log('⚠ 未找到随包 standard 预设 —— **预设漂移门禁本轮没有生效**')
+  console.log('⚠ 未找到随包智能体模式（ptc）预设 —— **预设漂移门禁本轮没有生效**')
   if (refPin !== null) console.log(`  你钉的参照物不存在：${refPin}`)
   else {
     console.log('  查过这些位置（相对 DSH 安装根）：')
@@ -168,6 +179,15 @@ if (ref === null) {
     console.log('  修法：装好 DSH 再跑，或显式给 DSH_CHECKOUT=<DSH 安装根> / --ref <参照文件>。')
   }
   process.exit(requireRef || badVars.length > 0 ? 1 : 0)
+}
+
+if (ref.kind === 'modern') {
+  const cfg = modernPresetConfig(ref.path)
+  if (cfg?.id !== 'ptc') {
+    console.error(`✗ 参照物不是 DSH 默认「智能体模式」预设（期望 id=ptc，实际 id=${JSON.stringify(cfg?.id ?? null)}）。`)
+    console.error('  本预设自 1.3.0 起以随装 ptc.patch.yml 为全量副本；请勿用 standard/chat/minimal 作参照。')
+    process.exit(1)
+  }
 }
 
 const std = new Map(rowsOf(ref.path, ref.kind).map((r) => [r.id, r]))
@@ -184,15 +204,15 @@ const ours = new Map(rowsOf(oursPath, 'legacy').map((r) => [r.id, r]))
  * 所以：只允许这一行有意不同，且必须在这里写明理由——新增第二处差异会被门禁拦下。
  */
 const INTENTIONAL = new Map([
-  ['persona', '「PPT 工作室」的人格：把开工状态定成"演示文稿工程"（先定纲再排版、每页一个论点、数字要口径、导出前过门禁）——预设唯一的身份差异'],
+  ['persona', '「PPT 工作室」的人格：在智能体模式（PTC / run_code + tools.ppt_*）下以「演示文稿工程」方式开工（先定纲再排版、每页一个论点、数字要口径、导出前过门禁）——预设唯一的身份差异'],
 ])
 
 console.log(`本预设：${oursPath}`)
 console.log(`参照：  ${ref.path}`)
 console.log(`格式：  ${ref.kind === 'modern' ? '0.1.7+（dsh-web-app patch 的 config.plugins）' : '0.1.6-（dsh-agent-presets 条目数组）'}\n`)
 
-let fail = 0
-let warn = 0
+let drift = 0
+let missing = 0
 let intentional = 0
 for (const [id, r] of ours) {
   const s = std.get(id)
@@ -205,14 +225,14 @@ for (const [id, r] of ours) {
       intentional++
       console.log(`  ◆ [有意差异] ${id}（${r.name ?? '—'}）— ${INTENTIONAL.get(id)}`)
       if (verbose) {
-        console.log(`      随包 standard: ${norm(s.config)}`)
+        console.log(`      随包 ptc:      ${norm(s.config)}`)
         console.log(`      本预设:        ${norm(r.config)}`)
       }
       continue
     }
-    fail++
+    drift++
     console.log(`  ✗ [配置漂移] ${id}（${r.name ?? '—'}）`)
-    console.log(`      随包 standard: ${norm(s.config)}`)
+    console.log(`      随包 ptc:      ${norm(s.config)}`)
     console.log(`      本预设:        ${norm(r.config)}`)
   } else if (verbose) {
     console.log(`  ✓ ${id}`)
@@ -220,17 +240,17 @@ for (const [id, r] of ours) {
 }
 for (const [id, s] of std) {
   if (!ours.has(id)) {
-    warn++
-    console.log(`  ⚠ [随包含有、本预设缺少] ${id}（${s.name ?? '—'}）——新版新增行？确认是否要补`)
+    missing++
+    console.log(`  ✗ [随包含有、本预设缺少] ${id}（${s.name ?? '—'}）——缺行即不再是 ptc 全量副本，必须补齐或显式列入白名单`)
   }
 }
 
-// ── 模板变量守卫：结果已在出口前算出（见上方）；这里并入漂移计数 ──
-if (badVars.length > 0) fail++
+// ── 模板变量守卫：结果已在出口前算出（见上方）；这里并入总失败数 ──
+const fail = drift + missing + (badVars.length > 0 ? 1 : 0)
 
-console.log(`\n==== 预设自检：漂移 ${fail} / 缺行 ${warn} / 有意差异 ${intentional}（参照格式 ${ref.kind}） ====`)
+console.log(`\n==== 预设自检：漂移 ${drift} / 缺行 ${missing} / 有意差异 ${intentional}（参照格式 ${ref.kind}，智能体模式 ptc） ====`)
 if (fail > 0) {
-  console.log('修复方式：把漂移行的 config 改成随包 standard 的形状（预设是它的全量副本），再 npm pack 发版；')
+  console.log('修复方式：把漂移行/缺行按随包 ptc 预设的形状同步（预设是它的全量副本），再 npm pack 发版；')
   console.log('若这是**有意**差异，请加进本脚本顶部的 INTENTIONAL 白名单并写明理由（否则它会在下次升级时被当成漂移）。')
 }
 process.exit(fail > 0 ? 1 : 0)

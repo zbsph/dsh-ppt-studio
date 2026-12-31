@@ -4,9 +4,9 @@
  * + preview.png（脚本生成）。参考优先级（2026-09-18 用户政策）：用户给的模板/既有 ppt > （用户明确要求时的）内置模板 >
  * 按题材自己设计风格（默认路径，内置模板不作兜底）。
  */
-import { readFile, readdir, rm } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
-import { join, dirname, resolve, sep } from 'node:path'
+import { readFile, readdir, rm, mkdir, rename, cp as fsCp } from 'node:fs/promises'
+import { existsSync, lstatSync, realpathSync } from 'node:fs'
+import { join, dirname, resolve, sep, relative, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import YAML from 'yaml'
 import { pptStudioDir } from './home.js'
@@ -29,11 +29,75 @@ export function userTemplatesDir() {
   return join(pptStudioDir(), 'templates')
 }
 
+/** target 是否位于 root 内（解析后按路径边界判断，允许 root 自身）。 */
+function isPathInside(root, target) {
+  const rel = relative(resolve(root), resolve(target))
+  return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
+}
+
+/** 校验模板元数据/工作区里的相对条目：拒绝绝对路径、`..`、符号链接与 realpath 逃逸。 */
+function safeTemplateEntry(root, rel, label) {
+  if (typeof rel !== 'string' || !rel.trim() || isAbsolute(rel)) {
+    throw new Error(`${label}路径不合法：${JSON.stringify(rel)}`)
+  }
+  if (rel.split(/[\\/]+/).some((seg) => seg === '..')) {
+    throw new Error(`${label}路径越界（含 ..）：${rel}`)
+  }
+  const target = resolve(root, rel)
+  if (!isPathInside(root, target)) throw new Error(`${label}路径越界：${rel}`)
+  if (existsSync(target)) {
+    let realRoot, realTarget
+    try {
+      realRoot = realpathSync(root)
+      realTarget = realpathSync(target)
+    } catch {
+      throw new Error(`${label}无法解析真实路径：${rel}`)
+    }
+    if (!isPathInside(realRoot, realTarget)) throw new Error(`${label}越界（符号链接指向模板目录外）：${rel}`)
+    if (lstatSync(target).isSymbolicLink()) throw new Error(`${label}不允许符号链接：${rel}`)
+  }
+  return target
+}
+
+/** 在某一层模板根下解析 id，拒绝符号链接目录与越界（realpath 边界校验）。 */
+function checkedTemplateDir(base, id) {
+  const candidate = join(base, id)
+  if (!existsSync(candidate)) return null
+  let st
+  try { st = lstatSync(candidate) } catch { return null }
+  if (st.isSymbolicLink()) throw new Error(`模板目录不允许是符号链接：${id}`)
+  if (!st.isDirectory()) return null
+  let baseReal, real
+  try {
+    baseReal = realpathSync(base)
+    real = realpathSync(candidate)
+  } catch { return null }
+  if (!isPathInside(baseReal, real)) throw new Error(`模板目录越界：${id}`)
+  if (!existsSync(join(real, 'deck.yaml'))) return null
+  return real
+}
+
+/**
+ * 模板 id 白名单：只允许小写字母/数字/中文/下划线/连字符。
+ * 2026-12-31 安全修复：旧实现把调用方给的 id 直接 join(base,id) 后读/删，
+ * `ppt_template_remove id=../../x` 可越出用户模板根删除任意含 template.yaml 的目录。
+ * 写入层的 registerTemplate 已有 slug，这里把读取/删除/物化入口一并钉死。
+ */
+const TEMPLATE_ID_RE = /^[a-z0-9\u4e00-\u9fff_-]+$/u
+export function assertTemplateId(id) {
+  const s = typeof id === 'string' ? id : ''
+  if (!TEMPLATE_ID_RE.test(s)) {
+    throw new Error(`模板 id 不合法：${JSON.stringify(id)}（只允许小写字母/数字/中文/下划线/连字符；不得包含路径分隔符或 ..）`)
+  }
+  return s
+}
+
 /** 按 id 找模板目录：**用户层优先**（同名时用户覆盖随包），再找随包层。找不到返回 null。 */
 export function templateDirOf(id) {
+  assertTemplateId(id)
   for (const base of [userTemplatesDir(), TEMPLATES_DIR]) {
-    const d = join(base, id)
-    if (existsSync(join(d, 'deck.yaml'))) return d
+    const d = checkedTemplateDir(base, id)
+    if (d) return d
   }
   return null
 }
@@ -117,13 +181,35 @@ export async function templateWorkspace(id) {
   const deck = normalizeText(await readFile(deckFile, 'utf8'))
   const metaFile = join(dir, 'template.yaml')
   const meta = existsSync(metaFile) ? (YAML.parse(await readFile(metaFile, 'utf8')) ?? {}) : {}
+  if (meta.pages !== undefined && !Array.isArray(meta.pages)) throw new Error(`模板 template.yaml 的 pages 必须是数组`)
   const pages = []
   for (const ref of meta.pages ?? []) {
-    const p = join(dir, ref)
+    const p = safeTemplateEntry(dir, ref, '模板母版页')
     if (existsSync(p)) pages.push({ ref, yaml: normalizeText(await readFile(p, 'utf8')) })
   }
   const mediaDir = join(dir, 'media')
-  const media = existsSync(mediaDir) ? (await import('node:fs/promises').then((f) => f.readdir(mediaDir))).filter((n) => !n.startsWith('.')) : []
+  const media = []
+  if (existsSync(mediaDir)) {
+    const mst = lstatSync(mediaDir)
+    if (mst.isSymbolicLink()) throw new Error('模板媒体目录不允许符号链接：media')
+    if (!mst.isDirectory()) throw new Error('模板媒体 media 不是目录')
+    const walk = async (rel) => {
+      const cur = rel ? join(mediaDir, ...rel.split('/')) : mediaDir
+      for (const e of await readdir(cur, { withFileTypes: true })) {
+        if (e.name.startsWith('.')) continue
+        const relPath = rel ? `${rel}/${e.name}` : e.name
+        const full = join(mediaDir, ...relPath.split('/'))
+        const st = lstatSync(full)
+        if (st.isSymbolicLink()) throw new Error(`模板媒体不允许符号链接：${relPath}`)
+        if (st.isDirectory()) { await walk(relPath); continue }
+        if (st.isFile()) {
+          if (!isPathInside(realpathSync(dir), realpathSync(full))) throw new Error(`模板媒体越界：${relPath}`)
+          media.push(relPath)
+        }
+      }
+    }
+    await walk('')
+  }
   return { id, dir, meta, deck, pages, media }
 }
 
@@ -311,10 +397,31 @@ export async function registerTemplate(dir, opts = {}, { targetDir = userTemplat
  * 要"不用它"就不选它即可。用户层模板随便删。
  */
 export async function removeTemplate(id, { targetDir = userTemplatesDir() } = {}) {
+  assertTemplateId(id)
   const userDir = join(targetDir, id)
   if (existsSync(join(userDir, 'template.yaml'))) {
-    await rm(userDir, { recursive: true, force: true })
-    return { id, removed: true, dir: userDir }
+    let st
+    try { st = lstatSync(userDir) } catch { st = null }
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error(`模板目录不合法（不能是符号链接/非目录）：${id}`)
+    }
+    const trashRoot = join(pptStudioDir(), 'trash', 'templates')
+    await mkdir(trashRoot, { recursive: true })
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    let trashDir = join(trashRoot, `${id}-${stamp}`)
+    let n = 2
+    while (existsSync(trashDir)) trashDir = join(trashRoot, `${id}-${stamp}-${n++}`)
+    try {
+      await rename(userDir, trashDir)
+    } catch (e) {
+      if (e?.code === 'EXDEV') {
+        await fsCp(userDir, trashDir, { recursive: true })
+        await rm(userDir, { recursive: true, force: true })
+      } else {
+        throw e
+      }
+    }
+    return { id, removed: true, dir: userDir, trashDir, recover: `把 ${trashDir} 移回 ${userDir} 即可恢复` }
   }
   if (existsSync(join(TEMPLATES_DIR, id, 'template.yaml'))) {
     throw new Error(`「${id}」是随包模板（随插件分发，升级会重新出现），不能删。不想用它就别选它；同名覆盖请用别的 id 收纳你自己的版本`)
@@ -368,12 +475,18 @@ export async function materializeTemplate(dir, id, { name } = {}) {
   const refs = []
   for (const p of t.pages) {
     if (p.ref === first.ref) continue // 首母版已正式化
-    await writeFile(join(dir, p.ref), p.yaml)
+    const dest = safeTemplateEntry(dir, p.ref, '模板母版页')
+    await mkdir(dirname(dest), { recursive: true })
+    await writeFile(dest, p.yaml)
     refs.push(p.ref)
   }
   let mediaCount = 0
   for (const m of t.media) {
-    await copyFile(join(t.dir, 'media', m), join(dir, 'media', m))
+    const src = safeTemplateEntry(t.dir, `media/${m}`, '模板媒体')
+    const dest = safeTemplateEntry(dir, `media/${m}`, '工作区媒体')
+    if (!lstatSync(src).isFile()) throw new Error(`模板媒体不是文件：${m}`)
+    await mkdir(dirname(dest), { recursive: true })
+    await copyFile(src, dest)
     mediaCount++
   }
   // 真相层参考拷贝：reference/{template.pptx,previews/,audit.yaml}（工作区自包含，模板更新不影响已物化工作区）
@@ -383,11 +496,23 @@ export async function materializeTemplate(dir, id, { name } = {}) {
     await mkdir(refDir, { recursive: true })
     const copied = []
     if (existsSync(join(t.dir, 'template.pptx'))) {
-      await copyFile(join(t.dir, 'template.pptx'), join(refDir, 'template.pptx'))
+      const srcP = safeTemplateEntry(t.dir, 'template.pptx', '模板真相层')
+      if (!lstatSync(srcP).isFile()) throw new Error('模板真相层 template.pptx 不是文件')
+      await copyFile(srcP, join(refDir, 'template.pptx'))
       copied.push('template.pptx')
     }
     if (existsSync(join(t.dir, 'previews'))) {
-      await cp(join(t.dir, 'previews'), join(refDir, 'previews'))
+      const srcPreviews = safeTemplateEntry(t.dir, 'previews', '模板整页参考')
+      if (lstatSync(srcPreviews).isSymbolicLink() || !lstatSync(srcPreviews).isDirectory()) {
+        throw new Error('模板整页参考 previews 不是目录')
+      }
+      await mkdir(join(refDir, 'previews'), { recursive: true })
+      for (const e of await readdir(srcPreviews, { withFileTypes: true })) {
+        if (e.name.startsWith('.')) continue
+        const src = safeTemplateEntry(srcPreviews, e.name, '模板整页参考')
+        if (!lstatSync(src).isFile()) continue
+        await copyFile(src, join(refDir, 'previews', e.name))
+      }
       copied.push('previews/')
     }
     if (tplMeta.styleAudit) {

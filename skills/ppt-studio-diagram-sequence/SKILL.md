@@ -1,7 +1,7 @@
 ---
 name: ppt-studio-diagram-sequence
 description: 时序图：参与者盒 + 生命线 + 水平消息箭头；生命线用虚线与窄矩形，标签用白底芯片遮罩。
-whenToUse: 时序、消息序列（生命线 + 水平消息箭头）——需要画这类图时加载；先读 skills/ppt-studio-diagram/mechanisms.md
+whenToUse: 时序、消息序列（生命线 + 水平消息箭头）——需要画这类图时加载；先加载 `ppt-studio-diagram` 总纲技能（其 mechanisms.md 在技能 resourceBase 内）
 ---
 # 时序图（sequence）· 手画配方
 

@@ -73,7 +73,8 @@ function parseSpSpot(seg, base) {
   const name = /<p:cNvPr[^>]*name="([^"]*)"/.exec(seg)?.[1] ?? '(no name)'
   const off = /<a:off x="(-?\d+)" y="(-?\d+)"\s*\/>/.exec(seg)
   const ext = /<a:ext cx="(\d+)" cy="(\d+)"\s*\/>/.exec(seg)
-  const spans = spansOf(seg, base)
+  const paragraphs = paragraphsOf(seg, base)
+  const spans = paragraphs.flatMap((p) => p.spans)
   if (!spans.length || !off || !ext) return null // 无文本/无位置（layout 页码占位等）：不手术
   const text = spans.map((s) => s.text).join('')
   // 非文本框（AutoShape/椭圆等）的纯序号文本（"1"/"2"/"3"）= 装饰槽，排除（deck 无对应内容）
@@ -82,7 +83,7 @@ function parseSpSpot(seg, base) {
   return {
     kind: 'sp', name,
     x: px(off[1]), y: px(off[2]), w: Math.max(1, px(ext[1])), h: Math.max(1, px(ext[2])),
-    spans, text,
+    spans, paragraphs, text,
   }
 }
 
@@ -108,9 +109,12 @@ function parseFrameSpot(seg, base) {
       if (tce < 0) break
       const cellSeg = rowSeg.slice(tc + '<a:tc>'.length, tce)
       const gridSpan = /gridSpan="(\d+)"/.exec(cellSeg)
-      const spans = spansOf(cellSeg, base + tr + tc + '<a:tc>'.length)
+      const cellBase = base + tr + tc + '<a:tc>'.length
+      const paragraphs = paragraphsOf(cellSeg, cellBase)
+      const spans = paragraphs.flatMap((p) => p.spans)
       cells.push({
         spans,
+        paragraphs,
         text: spans.map((s) => s.text).join(''),
         skip: !!gridSpan || !spans.length,
       })
@@ -142,6 +146,30 @@ function spansOf(seg, base) {
   return spans
 }
 
+/** 段内所有 <a:p> 段落（含绝对位置、其内 <a:t> spans 与拼接文本）。
+ * 1.3.0：换行必须按段落处理——旧实现把所有 run 拍平，新文本（含 \n）全塞进首个 a:t。 */
+function paragraphsOf(seg, base) {
+  const paras = []
+  const re = /<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g
+  let m
+  while ((m = re.exec(seg))) {
+    const open = m[0].slice(0, m[0].indexOf('>') + 1)
+    const innerStart = base + m.index + open.length
+    const spans = spansOf(m[1], innerStart)
+    paras.push({
+      start: base + m.index,
+      end: base + m.index + m[0].length,
+      spans,
+      text: spans.map((s) => s.text).join(''),
+    })
+  }
+  if (!paras.length) {
+    const spans = spansOf(seg, base)
+    if (spans.length) paras.push({ start: base, end: base + seg.length, spans, text: spans.map((s) => s.text).join('') })
+  }
+  return paras
+}
+
 // ── 位置匹配（贪心唯一配对：中心距离升序）─────────────────────────────────
 
 function center(b) {
@@ -154,19 +182,52 @@ function center(b) {
 }
 function dist(a, b) { return Math.hypot(a.cx - b.cx, a.cy - b.cy) }
 
-/** 槽（模板侧）↔ 用户侧元素（内容真相）的贪心唯一配对。 */
-export function matchByDistance(slots, items) {
+/**
+ * 槽（模板侧）↔ 用户侧元素（内容真相）的贪心唯一配对。
+ * 1.3.0：先按**槽几何归一化**过滤候选（中心距离/尺寸比例/中心包含关系），再贪心；
+ * 旧实现对任意远的两元素也配对 ⇒ 几何稍变就可能把 A 文案注入 B 槽。
+ * 返回仍为数组（old callers 兼容），并附加 `unmatchedSlots` / `unmatchedItems`。
+ */
+export function matchByDistance(slots, items, opts = {}) {
+  const maxSizeRatio = Number.isFinite(opts.maxSizeRatio) ? opts.maxSizeRatio : 2
+  const distRatio = Number.isFinite(opts.distRatio) ? opts.distRatio : 0.5
+  const minCenterSlack = Number.isFinite(opts.minCenterSlack) ? opts.minCenterSlack : 16
   const pairs = []
   const usedSlot = new Set()
   const usedItem = new Set()
   const all = []
+  const slotRect = (s) => ({ x: Number(s.x) || 0, y: Number(s.y) || 0, w: Math.max(1, Number(s.w) || 1), h: Math.max(1, Number(s.h) || 1) })
+  const itemRect = (it) => {
+    const b = it?.bounds
+    if (Array.isArray(b)) return { x: Number(b[0]) || 0, y: Number(b[1]) || 0, w: Math.max(1, Number(b[2]) || 1), h: Math.max(1, Number(b[3]) || 1) }
+    if (b && typeof b === 'object') return { x: Number(b.x) || 0, y: Number(b.y) || 0, w: Math.max(1, Number(b.w) || 1), h: Math.max(1, Number(b.h) || 1) }
+    return null
+  }
+  const compatible = (s, it) => {
+    const a = slotRect(s)
+    const b = itemRect(it)
+    if (!b) return null
+    // 尺寸比例：槽与元素的宽/高分别不能差超过 maxSizeRatio 倍（防止把小标题塞进大留白槽）
+    if (Math.max(a.w / b.w, b.w / a.w) > maxSizeRatio || Math.max(a.h / b.h, b.h / a.h) > maxSizeRatio) return null
+    const ca = { cx: a.x + a.w / 2, cy: a.y + a.h / 2 }
+    const cb = { cx: b.x + b.w / 2, cy: b.y + b.h / 2 }
+    const d = Math.hypot(ca.cx - cb.cx, ca.cy - cb.cy)
+    const distOk = d <= Math.max(minCenterSlack, distRatio * Math.min(a.w, a.h))
+    const pad = 2
+    const inside = (p, r) => p.cx >= r.x - pad && p.cx <= r.x + r.w + pad && p.cy >= r.y - pad && p.cy <= r.y + r.h + pad
+    // 两元素中心互相落在对方框内（同位置但尺寸略变）也接受；否则要求归一化中心距离足够近。
+    if (!distOk && !inside(ca, b) && !inside(cb, a)) return null
+    return d
+  }
   for (const s of slots) {
     const cs = center(s)
     if (!Number.isFinite(cs.cx) || !Number.isFinite(cs.cy)) continue
     for (const it of items) {
       const ci = center(it.bounds)
       if (!Number.isFinite(ci.cx) || !Number.isFinite(ci.cy)) continue
-      all.push({ s, it, d: dist(cs, ci) })
+      const d = compatible(s, it)
+      if (d === null) continue
+      all.push({ s, it, d })
     }
   }
   all.sort((a, b) => a.d - b.d)
@@ -176,6 +237,9 @@ export function matchByDistance(slots, items) {
     usedItem.add(it)
     pairs.push({ slot: s, item: it, distance: Math.round(d) })
   }
+  // 旧返回是纯数组；unmatched 作为非索引属性挂在同一数组上，不破坏 .length/.map。
+  pairs.unmatchedSlots = slots.filter((s) => !usedSlot.has(s))
+  pairs.unmatchedItems = items.filter((it) => !usedItem.has(it))
   return pairs
 }
 
@@ -201,29 +265,92 @@ export function patchSlideXml(xml, textPairs, tablePairs) {
   let tableCells = 0
   const warnings = []
   const ops = [] // {s, e, replacement}（绝对位置）
+  /**
+   * 1.3.0：按段落替换文本。
+   * - 模板每段的首个 run 承载新段落文本，同段其余 run 清空（保留首 run 样式；多 run 会显式 warning）。
+   * - 新文本按 \n 拆段；段数与模板一致/更少时逐段写（多余模板段清空，避免旧文残留）；
+   *   更多时克隆模板末段结构插入（无法克隆则明确 warning 并拒绝该槽）。
+   * - 绝不把换行留在 a:t 里。
+   */
+  const queueText = (owner, newText, label) => {
+    const paras = Array.isArray(owner.paragraphs) && owner.paragraphs.length
+      ? owner.paragraphs
+      : [{ spans: owner.spans ?? [], text: owner.text ?? '' }]
+    const newParas = String(newText ?? '').split(/\r?\n/)
+    const same = paras.length === newParas.length && paras.every((p, i) => normText(p.text) === normText(newParas[i]))
+    if (same) return false
+    for (let pi = 0; pi < paras.length && pi < newParas.length; pi++) {
+      if (!paras[pi].spans.length && normText(newParas[pi]) !== '') {
+        warnings.push(`${label}：模板第 ${pi + 1} 段无文本 run，无法安全写入——该槽未替换`)
+        return false
+      }
+    }
+    if (paras.some((p) => p.spans.length > 1)) {
+      warnings.push(`${label}：模板含多 run（同段多样式）；替换后每段仅保留首个 run 的样式，其余 run 文本已清空`)
+    }
+    const extra = newParas.slice(paras.length)
+    let proto = null
+    if (extra.length) {
+      proto = [...paras].reverse().find((p) => p.spans.length && Number.isFinite(p.start) && Number.isFinite(p.end))
+      if (!proto) {
+        warnings.push(`${label}：用户文本 ${newParas.length} 段 > 模板 ${paras.length} 段且无可用段落模板，无法安全新增段落——该槽未替换`)
+        return false
+      }
+    }
+    const before = ops.length
+    for (let pi = 0; pi < paras.length; pi++) {
+      const p = paras[pi]
+      const text = pi < newParas.length ? newParas[pi] : ''
+      if (!p.spans.length) continue
+      if (normText(p.text) === normText(text)) continue // 未改段落保持模板字节/run 样式
+      const esc = escapeXml(text)
+      p.spans.forEach((sp, k) => ops.push({ s: sp.s, e: sp.e, replacement: k === 0 ? `<a:t>${esc}</a:t>` : '<a:t></a:t>' }))
+    }
+    if (extra.length) {
+      const protoXml = xml.slice(proto.start, proto.end)
+      const makeClone = (text) => {
+        let s = protoXml
+        const relOps = proto.spans.map((sp, k) => ({
+          s: sp.s - proto.start, e: sp.e - proto.start,
+          replacement: k === 0 ? `<a:t>${escapeXml(text)}</a:t>` : '<a:t></a:t>',
+        })).sort((a, b) => b.s - a.s)
+        for (const op of relOps) s = s.slice(0, op.s) + op.replacement + s.slice(op.e)
+        return s
+      }
+      const insertAt = paras[paras.length - 1].end
+      ops.push({ s: insertAt, e: insertAt, replacement: extra.map(makeClone).join('') })
+      warnings.push(`${label}：用户文本 ${newParas.length} 段 > 模板 ${paras.length} 段，已克隆末段结构补足 ${extra.length} 段（仅首 run 样式）`)
+    }
+    return ops.length > before
+  }
+
   for (const { slot, item } of textPairs) {
     const newText = item.content?.text ?? ''
-    if (normText(slot.text) === normText(newText)) continue // 未改（含导入规范化差异）→ 保持模板字节
-    if (!newText) cleared++
-    fields++
-    const esc = escapeXml(newText)
-    slot.spans.forEach((sp, k) => ops.push({ s: sp.s, e: sp.e, replacement: k === 0 ? `<a:t>${esc}</a:t>` : '<a:t></a:t>' }))
+    if (queueText(slot, newText, `文本槽 "${slot.name}"`)) {
+      if (!newText) cleared++
+      fields++
+    }
   }
   for (const { slot, item } of tablePairs) {
-    const userRows = item.rows ?? []
+    // 1.3.0：与 export-pptx/layout 同源的物理行语义：header !== false 时 cols 是表头行，rows 是数据行。
+    // 旧实现只拿 item.rows 从模板第 1 行开始写 ⇒ 用户首行数据覆盖模板表头、用户 cols 永远不写入。
+    const header = item.header !== false && Array.isArray(item.cols)
+    const userRows = [...(header ? [item.cols] : []), ...(item.rows ?? [])]
     const tRows = slot.rows
-    const n = Math.min(userRows.length, tRows.length)
     if (userRows.length > tRows.length) warnings.push(`表格 "${slot.name}" 收缩：用户 ${userRows.length} 行 > 模板 ${tRows.length} 行，多余行未注入（v1 限制）`)
-    for (let r = 0; r < n; r++) {
-      const userRow = userRows[r] ?? []
-      for (let c = 0; c < userRow.length && c < tRows[r].cells.length; c++) {
-        const cell = tRows[r].cells[c]
-        if (cell.skip) continue // 合并 cell/空 cell：不碰
-        const newText = String(userRow[c] ?? '')
-        if (normText(cell.text) === normText(newText)) continue
-        tableCells++
-        const esc = escapeXml(newText)
-        cell.spans.forEach((sp, k) => ops.push({ s: sp.s, e: sp.e, replacement: k === 0 ? `<a:t>${esc}</a:t>` : '<a:t></a:t>' }))
+    if (userRows.length < tRows.length) warnings.push(`表格 "${slot.name}" 收缩：用户 ${userRows.length} 行 < 模板 ${tRows.length} 行，模板多余行已清空`)
+    for (let r = 0; r < tRows.length; r++) {
+      const tRow = tRows[r]
+      const userRow = r < userRows.length ? userRows[r] : null
+      if (userRow && userRow.length > tRow.cells.length) warnings.push(`表格 "${slot.name}" 第 ${r + 1} 行列数 ${userRow.length} > 模板 ${tRow.cells.length}，多余列未注入`)
+      for (let c = 0; c < tRow.cells.length; c++) {
+        const cell = tRow.cells[c]
+        const newText = userRow && c < userRow.length ? String(userRow[c] ?? '') : ''
+        if (cell.skip) {
+          if (userRow && newText !== '') warnings.push(`表格 "${slot.name}" 第 ${r + 1} 行第 ${c + 1} 列为模板空/合并单元格，无法写入内容 "${newText}"`)
+          continue
+        }
+        if (queueText(cell, newText, `表格 "${slot.name}" 第 ${r + 1} 行第 ${c + 1} 列`)) tableCells++
       }
     }
   }
@@ -294,6 +421,8 @@ export async function surgicalPatch({ template, deckDir, out, map = {} }) {
   let tableCells = 0
   const warnings = []
   const extraDeckPages = []
+  const allUnmatchedSlots = []
+  const allUnmatchedItems = []
   for (let ti = 0; ti < order.length; ti++) {
     const xmlPath = order[ti]
     const di = effMap[ti + 1] !== undefined ? Number(effMap[ti + 1]) - 1 : (ti < ctx.pages.length ? ti : -1)
@@ -312,20 +441,47 @@ export async function surgicalPatch({ template, deckDir, out, map = {} }) {
       // 页码/编号占位元素：导入兜底 bounds（0,0）会抢左上角槽——排除（模板页码由 layout 渲染，槽侧也无位置）
       if (el.elementType === 'text' && /灯片编号|slideNumber|页码/i.test(String(el.elementId ?? ''))) continue
       if (el.elementType === 'text') textItems.push({ id: el.elementId, bounds: el.bounds, content: el.content ?? {} })
-      if (el.elementType === 'table') tableItems.push({ id: el.elementId, bounds: el.bounds, rows: el.rows ?? [], cols: el.cols ?? [] })
+      if (el.elementType === 'table') tableItems.push({ id: el.elementId, bounds: el.bounds, rows: el.rows ?? [], cols: el.cols ?? [], header: el.header !== false })
     }
     const textPairs = matchByDistance(scan.slots, textItems)
     const tablePairs = matchByDistance(scan.tables, tableItems)
+    const pageUnmatchedSlots = []
+    const pageUnmatchedItems = []
+    for (const s of textPairs.unmatchedSlots ?? []) {
+      pageUnmatchedSlots.push({ kind: 'sp', name: s.name })
+      allUnmatchedSlots.push({ page: ti + 1, kind: 'sp', name: s.name })
+      warnings.push(`第 ${ti + 1} 页：文本槽 "${s.name}" 未匹配到任何内容（该槽未替换）`)
+    }
+    for (const it of textPairs.unmatchedItems ?? []) {
+      pageUnmatchedItems.push({ kind: 'text', id: it.id })
+      allUnmatchedItems.push({ page: ti + 1, kind: 'text', id: it.id })
+      warnings.push(`第 ${ti + 1} 页：文本元素 "${it.id}" 未匹配到模板槽（未注入）`)
+    }
+    for (const s of tablePairs.unmatchedSlots ?? []) {
+      pageUnmatchedSlots.push({ kind: 'table', name: s.name })
+      allUnmatchedSlots.push({ page: ti + 1, kind: 'table', name: s.name })
+      warnings.push(`第 ${ti + 1} 页：表格槽 "${s.name}" 未匹配到任何内容（该槽未替换）`)
+    }
+    for (const it of tablePairs.unmatchedItems ?? []) {
+      pageUnmatchedItems.push({ kind: 'table', id: it.id })
+      allUnmatchedItems.push({ page: ti + 1, kind: 'table', id: it.id })
+      warnings.push(`第 ${ti + 1} 页：表格元素 "${it.id}" 未匹配到模板槽（未注入）`)
+    }
     const res = patchSlideXml(xml, textPairs, tablePairs)
+    warnings.push(...res.warnings)
+    const pageExtra = {
+      ...(pageUnmatchedSlots.length ? { unmatchedSlots: pageUnmatchedSlots } : {}),
+      ...(pageUnmatchedItems.length ? { unmatchedItems: pageUnmatchedItems } : {}),
+      ...(res.warnings.length ? { warnings: res.warnings } : {}),
+    }
     if (res.fields || res.tableCells) {
       patched.add(xmlPath)
       entries.set(xmlPath, Buffer.from(res.xml, 'utf8'))
       fields += res.fields
       tableCells += res.tableCells
-      warnings.push(...res.warnings)
-      pages.push({ index: ti + 1, slide: xmlPath, action: 'patched', fields: res.fields, cleared: res.cleared, tableCells: res.tableCells })
+      pages.push({ index: ti + 1, slide: xmlPath, action: 'patched', fields: res.fields, cleared: res.cleared, tableCells: res.tableCells, ...pageExtra })
     } else {
-      pages.push({ index: ti + 1, slide: xmlPath, action: 'kept', note: '内容与模板一致（无字段变更）' })
+      pages.push({ index: ti + 1, slide: xmlPath, action: 'kept', note: '内容与模板一致（无字段变更）', ...pageExtra })
     }
   }
   // deck 页数 > 模板页数：v1 不注入（诚实报告）
@@ -348,6 +504,8 @@ export async function surgicalPatch({ template, deckDir, out, map = {} }) {
     fields,
     tableCells,
     warnings,
+    unmatchedSlots: allUnmatchedSlots,
+    unmatchedItems: allUnmatchedItems,
     verify: ver,
     deckPages: ctx.pages.length,
     templateSlides: order.length,

@@ -2,7 +2,8 @@
  * 真实资产回归（L1 层，非 smoke 的合成样例）：
  *  1. 19 页产能 deck（若存在）：resolveDeck → render → verify（0 错误）→ export（0 autoFit）→ zip 结构
  *  2. WPS UTF-16 fixture：import → 页数/媒体正确
- * 资产缺失时打印 skip（本机路径可配置）。
+ * 资产缺失时打印 ⏭ SKIP 并单独计数；默认允许局部跳过，`--require` 下任何 SKIP 都失败。
+ * 默认路径全部在仓库内（fixtures/）；需要外部真实 deck 时用 PPT_REAL_DECK 指向它。
  */
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,8 +17,9 @@ import { importPptx } from '../lib/pptd/import-pptx.js'
 import { zipRead } from '../lib/zips.js'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const REAL_DECK = process.env.PPT_REAL_DECK ?? 'D:/SharkCode/fighter_capacity/deck'
+const REAL_DECK = process.env.PPT_REAL_DECK ?? join(root, 'fixtures', 'real-deck')
 const WPS_PPTX = process.env.PPT_WPS_FIXTURE ?? join(root, 'fixtures', 'Anomaly_Detection_Figures.pptx')
+const REQUIRE = process.argv.includes('--require')
 
 let pass = 0
 let fail = 0
@@ -27,7 +29,7 @@ const ok = (name, cond, extra = '') => {
   cond ? pass++ : fail++
 }
 const skipNote = (name, path) => {
-  console.log(`⏭ ${name}（资产缺失，跳过：${path}）`)
+  console.log(`⏭ SKIP ${name}（资产缺失：${path}）`)
   skip++
 }
 
@@ -81,4 +83,8 @@ if (existsSync(WPS_PPTX)) {
 }
 
 console.log(`\n==== 真实回归：${pass} 通过 / ${fail} 失败 / ${skip} 跳过 ====`)
+if (skip > 0 && REQUIRE) {
+  console.error('✗ --require：存在 SKIP 项（资产缺失）⇒ 失败')
+  process.exit(1)
+}
 process.exit(fail > 0 ? 1 : 0)

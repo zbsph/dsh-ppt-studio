@@ -1,7 +1,7 @@
 ---
 name: ppt-studio-diagram-state
 description: 状态机：BFS 分层 + 列间走廊 + 转移总线（回边不做特例）；每条转移都要有标签。
-whenToUse: 状态机、状态转移（分层 + 转移总线）——需要画这类图时加载；先读 skills/ppt-studio-diagram/mechanisms.md
+whenToUse: 状态机、状态转移（分层 + 转移总线）——需要画这类图时加载；先加载 `ppt-studio-diagram` 总纲技能（其 mechanisms.md 在技能 resourceBase 内）
 ---
 # 状态机（state）· 手画配方
 

@@ -1,7 +1,7 @@
 ---
 name: ppt-studio-diagram-flow
 description: 流程图：单行/单列顺序 + 轴对齐连线；回边（如抽检不合格）走车道间隙并带标签。
-whenToUse: 流程、步骤链（顺序 + 回边）——需要画这类图时加载；先读 skills/ppt-studio-diagram/mechanisms.md
+whenToUse: 流程、步骤链（顺序 + 回边）——需要画这类图时加载；先加载 `ppt-studio-diagram` 总纲技能（其 mechanisms.md 在技能 resourceBase 内）
 ---
 # 流程图（flow）· 手画配方
 

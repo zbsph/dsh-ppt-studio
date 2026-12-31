@@ -1,7 +1,7 @@
 {
   "name": "dsh-ppt-studio",
-  "version": "1.2.9",
-  "description": "在 DeepSeek Harness 里做 PPT：说需求 → 逐页制作 → 导出可编辑的 .pptx。含布局检查、Office 真渲染复核，以及可扩展的本地模板库",
+  "version": "1.3.0",
+  "description": "在 DeepSeek Harness 的智能体模式（PTC）里做 PPT：说需求 → 逐页制作 → 导出可编辑的 .pptx。含布局检查、Office 真渲染复核，以及可扩展的本地模板库",
   "//publish": "2026-10-23：版本 1.2.6 起统一走 npm Trusted Publishing（OIDC）发布——GitHub Release（published 事件）触发 .github/workflows/publish.yml → 下载该 Release 的 tgz（不二次打包，保证 npm 字节 == Release 资产字节）→ OIDC npm publish → 发后自证 registry dist.integrity == 本地 tgz 的 sha512。零长期 token。发布纪律：发版用发版时那个 tgz；不要在 main 前进后跑裸 npm publish（会按当前工作区重新打包 ⇒ 破坏两条通道同一字节）；本机 npm publish 必然 E401/E404 属设计如此，判据只看 registry。手动补发：Actions → Publish to npm → Run workflow。见 README §10 与 docs/14 §8.2。",
   "repository": {
     "type": "git",
@@ -29,10 +29,10 @@
   "type": "module",
   "main": "./lib/index.js",
   "//lib": "lib/ 是**提交**的构建产物（src 的纯拷贝）：商店（创意工坊）对无 npm 包的条目生成的命令是 `dsh plugin add <repo URL>`，git 安装只拿得到已提交内容，lib 不入库则插件挂不上。守卫：npm run check:lib + smoke 断言。",
-  "//dsh": "profile bundle 声明（2026-09-14）：让 `dsh plugin --profile <p> add <本包>` 装完即挂载——launcher 在 profile 里跑完 pnpm 后核对 dsh.profile.bundles，声明了 dsh.bundle 的依赖自动入栈。dsh.engines.dsh（2026-09-24，DSH 0.1.7 新增字段）：本包从 1.2.9 起只支持 DSH ^0.4.0-alpha.1——预设是随装 standard 预设的**全量副本**（check-preset 逐行比对），0.4.0 又改了 standard（新增 progress-updates；delegation 组拆回顶层 tool-subagent-control/tool-subagent/tool-subagent-fork；移除 workflow-ptc/tool-workflow；tool-plugin-manager disabled 改动态判断），且 0.4.0 移除了 workflow/ralph 与 agent-tool-presentation 选择器、要求直接挂载原生/PTC 根注册表 ⇒ 旧宿主（0.3.0-rc.1 及以前）请用 1.2.8。写上范围，让旧宿主上的用户拿到明确信号，而不是「装上却永远看不到那个预设」。",
+  "//dsh": "profile bundle 声明（2026-09-14）：让 `dsh plugin --profile <p> add <本包>` 装完即挂载——launcher 在 profile 里跑完 pnpm 后核对 dsh.profile.bundles，声明了 dsh.bundle 的依赖自动入栈。dsh.engines.dsh：本包从 1.3.0 起只支持 DSH ^0.4.1-alpha.1——预设以 0.4.1 默认「智能体模式」（ptc，PTC 根注册表 + run_code + 生成 TypeScript SDK）为**全量副本**（check-preset 逐行比对：29 条组合行 + 自定位行，唯一有意差异是 persona）。0.4.0-alpha.1 及更早宿主请用 1.2.9；0.3.0-rc.1 及以前请用 1.2.8。写上范围，让旧宿主上的用户拿到明确信号，而不是「装上却永远看不到那个预设」。",
   "dsh": {
     "engines": {
-      "dsh": "^0.4.0-alpha.1"
+      "dsh": "^0.4.1-alpha.1"
     },
     "bundle": {
       "patch": "./cordis.patch.yml"
@@ -44,6 +44,7 @@
     },
     "./package.json": "./package.json"
   },
+  "packageManager": "pnpm@11.21.0",
   "files": [
     "lib",
     "templates",
@@ -62,9 +63,9 @@
     "yaml": "^2.8.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": ">=4.0.2 <5",
-    "@deepseek-ai/dsh-skill": ">=0.1.5-rc.2 <2",
-    "@deepseek-ai/dsh-tools": ">=0.1.5-rc.2 <2"
+    "@deepseek-ai/cordis": ">=4.3.1-alpha.1 <5",
+    "@deepseek-ai/dsh-skill": ">=0.4.1-alpha.1 <2",
+    "@deepseek-ai/dsh-tools": ">=0.4.1-alpha.1 <2"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {
@@ -80,6 +81,7 @@
   "scripts": {
     "prepack": "node scripts/clean-pack-artifacts.mjs",
     "verify:package": "node scripts/check-package.mjs",
+    "verify:package:strict": "node scripts/check-package.mjs --strict-sensitive",
     "verify:products": "node scripts/verify-products.mjs",
     "verify:handdrawn": "node scripts/verify-handdrawn.mjs",
     "verify:optionprobe": "node scripts/handdrawn-option-probe.mjs",
@@ -88,7 +90,7 @@
     "build": "bash scripts/build.sh",
     "build:node": "node scripts/build.mjs",
     "sync": "node scripts/release-sync.mjs",
-    "test": "node scripts/build.mjs && node scripts/check-tracked-lf.mjs && node scripts/check-lib-sync.mjs && node scripts/check-unknown-keys.mjs && node scripts/check-removed-traces.mjs && node scripts/check-generators.mjs && node scripts/smoke.mjs && node scripts/check-preset.mjs --self-test && node scripts/probe-prompt-cost.mjs --check && node scripts/verify-handdrawn.mjs && node scripts/red-probe.mjs && node scripts/check-line-text.mjs && node scripts/handdrawn-option-probe.mjs && node scripts/check-dsh-target.mjs && node scripts/check-workflows.mjs",
+    "test": "node scripts/build.mjs && node scripts/check-tracked-lf.mjs && node scripts/check-lib-sync.mjs && node scripts/check-unknown-keys.mjs && node scripts/check-removed-traces.mjs && node scripts/check-generators.mjs && node scripts/smoke.mjs && node scripts/check-preset.mjs --self-test && node scripts/probe-prompt-cost.mjs --check && node scripts/verify-handdrawn.mjs && node scripts/red-probe.mjs && node scripts/check-line-text.mjs && node scripts/handdrawn-option-probe.mjs && node scripts/check-dsh-target.mjs && node scripts/audit-manual-facts.mjs && node scripts/verify-import-fidelity.mjs && node scripts/verify-gates.mjs && node scripts/verify-parity.mjs && node scripts/verify-security.mjs && node scripts/verify-silent-data.mjs && node scripts/check-supply-chain.mjs && node scripts/check-package.mjs && node scripts/check-workflows.mjs",
     "test:fast": "node scripts/test-fast.mjs",
     "test:release": "node scripts/test-release.mjs",
     "test:map": "node scripts/test-map.mjs",
@@ -103,6 +105,7 @@
     "test:bundle": "node scripts/verify-bundle-install.mjs",
     "test:scope": "node scripts/verify-preset-scope.mjs",
     "check:lib": "node scripts/check-lib-freshness.mjs",
+    "check:supply-chain": "node scripts/check-supply-chain.mjs",
     "audit:facts": "node scripts/audit-manual-facts.mjs",
     "probe:effect": "node scripts/probe-effect-semantics.mjs",
     "probe:reparse": "node scripts/probe-reparse-safety.mjs",

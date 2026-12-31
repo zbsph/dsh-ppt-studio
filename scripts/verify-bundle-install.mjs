@@ -12,11 +12,13 @@
  *      断言全程无上传、状态文件 mode=local、profile 规格变成指向本地稳定构件的 `file:`，
  *      且**挂载副本的 lib/index.js 与仓库刚构建的逐字节相同**——"日常迭代不发版，但本机跑的就是最新"的证据。
  *
- * 依赖 `dsh` 与 pnpm 在 PATH 上；缺失则跳过（打印警告，退出码 0，避免把它变成脆弱门禁）。
+ * 依赖 `dsh` 与 pnpm 在 PATH 上；缺失默认失败（非零退出码）。
+ * 仅本地显式传 `--allow-skip` 时才允许把"缺前置依赖"降级为 SKIP（SKIP 单独计数，不计 PASS）。
  * 用法：
  *   node scripts/verify-bundle-install.mjs                 # 自己 npm pack（本地 tgz）
  *   node scripts/verify-bundle-install.mjs <tgz 路径>       # 用指定 tgz
  *   node scripts/verify-bundle-install.mjs <https://…tgz>   # **验"用户会敲的那条命令"**（GitHub 资产 URL）
+ *   node scripts/verify-bundle-install.mjs --allow-skip      # 仅本地：缺 dsh/pnpm 时 SKIP exit 0
  */
 import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -33,21 +35,32 @@ const NAME = pkg.name
 
 let pass = 0
 let fail = 0
+let skip = 0
+const ALLOW_SKIP = process.argv.includes('--allow-skip')
+const POSITIONAL = process.argv.slice(2).filter((a) => !a.startsWith('--'))
 const check = (label, ok, extra = '') => {
   console.log(`${ok ? '✓' : '✗'} ${label}${extra ? ' — ' + extra : ''}`)
   ok ? pass++ : fail++
+}
+const skipCheck = (label, extra = '') => {
+  console.log(`⏭ SKIP ${label}${extra ? ' — ' + extra : ''}`)
+  skip++
 }
 const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: 'utf8', shell: process.platform === 'win32', ...opts })
 
 // 前置：dsh / pnpm 可用性
 const dshV = run('dsh', ['--version'])
 if (dshV.status !== 0) {
-  console.log('⚠ 跳过：PATH 上没有 `dsh`（本脚本验证的是真实 launcher 行为，必须在装有 DSH 的机器上跑）')
+  skipCheck('PATH 上没有 `dsh`（本脚本验证的是真实 launcher 行为，必须在装有 DSH 的机器上跑）')
+  if (!ALLOW_SKIP) { console.error('✗ 缺少 dsh：严格模式失败（本地确需跳过请显式传 --allow-skip）'); process.exit(1) }
+  console.log('==== profile bundle 安装自证：SKIPPED（--allow-skip；未运行任何断言） ====')
   process.exit(0)
 }
 const pnpmV = run('pnpm', ['--version'])
 if (pnpmV.status !== 0) {
-  console.log('⚠ 跳过：PATH 上没有 `pnpm`（`dsh plugin` 是 pnpm 转发器）')
+  skipCheck('PATH 上没有 `pnpm`（`dsh plugin` 是 pnpm 转发器）')
+  if (!ALLOW_SKIP) { console.error('✗ 缺少 pnpm：严格模式失败（本地确需跳过请显式传 --allow-skip）'); process.exit(1) }
+  console.log('==== profile bundle 安装自证：SKIPPED（--allow-skip；未运行任何断言） ====')
   process.exit(0)
 }
 
@@ -58,7 +71,7 @@ mkdirSync(home, { recursive: true })
 
 try {
   // 1) 安装规格：http(s) URL = 用户会敲的那条命令；路径 = 本地 tgz；都不给就自己打包
-  let tgz = process.argv[2]
+  let tgz = POSITIONAL[0]
   const isUrl = typeof tgz === 'string' && /^https?:\/\//.test(tgz)
   if (isUrl) {
     check('使用远端 URL 规格（等价于用户实际执行的命令）', true, tgz)
@@ -240,7 +253,7 @@ try {
       names.length > 0 && unresolved.length === 0,
       `mount base=${mountBase.replace(/\\/g, '/')}｜行=${names.length}｜解析不到=${unresolved.join('、') || '无'}`)
   } else {
-    check('预设健康：组合里每一行都能从**注册表的 mount base** 解析（解析不到 ⇒ 预设 broken ⇒ 选择器看不到它）', true, '⚠ 未找到 dsh-web-app（未装 DSH？）→ 跳过')
+    skipCheck('预设健康：组合里每一行都能从**注册表的 mount base** 解析', '未找到 dsh-web-app（未装 DSH？）⇒ SKIP，不计 PASS')
   }
   // 技能泄漏面：`<dshHome>/skills/` 是**文件系统技能根**，对所有会话可见（不限预设）。
   // 默认不镜像，且**清理历史镜像**（否则每次 sync 都会把它装回来）。
@@ -292,5 +305,9 @@ function findPresetMountBase() {
   return null
 }
 
-console.log(`\n==== profile bundle 安装自证：${pass} 通过 / ${fail} 失败 ====`)
+console.log(`\n==== profile bundle 安装自证：${pass} 通过 / ${fail} 失败 / ${skip} 跳过 ====`)
+if (skip > 0 && !ALLOW_SKIP) {
+  console.error('✗ 有 SKIP 项：严格模式失败（本地确需跳过请显式传 --allow-skip）')
+  process.exit(1)
+}
 process.exit(fail > 0 ? 1 : 0)

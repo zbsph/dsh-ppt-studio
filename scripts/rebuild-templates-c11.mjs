@@ -4,9 +4,9 @@
  * 流程：备份 template.yaml（styleAudit）→ rm 模板目录 → importPptx(桌面源) → registerTemplate →
  *       迁移脚本补双轨资产 → 合并 styleAudit。
  *
- * 【2026-09-18 状态（1.0.4）】它重建的那 4 套模板已移出随包发行物，桌面源目录
- * `C:/Users/11867/Desktop/ppt模板库` 也已不存在 ⇒ 默认调用必然失败。保留为**一次完整重建的参考流程**
- * （收纳自己的模板时按同样顺序走：importPptx → ppt_template_add → 可选补双轨）。
+ * 【2026-09-18 状态（1.0.4）】历史 4 套模板已移出随包发行物，原桌面源目录也不再使用。
+ * 保留为**一次完整重建的参考流程**（收纳自己的模板时按同样顺序走：importPptx → ppt_template_add → 可选补双轨）。
+ * 重新启用时通过 env PPT_TEMPLATE_LIBRARY 指定源目录、env PPT_REBUILD_MODELS 提供 JSON 模型清单。
  */
 import { readFile, writeFile, mkdir, rm, readdir, copyFile } from 'node:fs/promises'
 import { join, dirname, basename } from 'node:path'
@@ -17,15 +17,12 @@ import YAML from 'yaml'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const TPL_DIR = join(ROOT, 'templates')
-const DESK = 'C:\\Users\\11867\\Desktop\\ppt模板库'
+const DESK = process.env.PPT_TEMPLATE_LIBRARY ?? join(homedir(), 'ppt-template-library')
 const ORIG = join(homedir(), '.dsh', 'ppt-studio', 'fidelity', 'orig')
 
-const MODELS = [
-  { file: '实用毕业设计论文答辩PPT模板.pptx', id: '实用毕业设计论文答辩ppt模板', name: '实用毕业设计论文答辩PPT模板', style: '学术答辩', scene: '毕业设计论文答辩' },
-  { file: '极简实用部门工作总结PPT模板.pptx', id: '极简实用部门工作总结ppt模板', name: '极简实用部门工作总结PPT模板', style: '工作总结', scene: '部门工作总结' },
-  { file: '深蓝质感论文答辩PPT模板.pptx', id: '深蓝质感论文答辩ppt模板', name: '深蓝质感论文答辩PPT模板', style: '学术答辩', scene: '论文答辩' },
-  { file: '简约商务.pptx', id: '简约商务', name: '简约商务', style: '商务', scene: '商务汇报' },
-]
+// 模型清单由 env PPT_REBUILD_MODELS 提供（JSON 数组；字段 file/id/name/style/scene），不写死历史模板名：
+//   PPT_REBUILD_MODELS='[{"file":"source.pptx","id":"my-template","name":"My Template","style":"商务","scene":"汇报"}]'
+const MODELS = process.env.PPT_REBUILD_MODELS ? JSON.parse(process.env.PPT_REBUILD_MODELS) : []
 
 const { importPptx } = await import('../src/pptd/import-pptx.js')
 const { registerTemplate } = await import('../src/templates.js')

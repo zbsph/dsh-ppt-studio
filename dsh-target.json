@@ -1,4 +1,4 @@
 {
-  "dsh": "0.4.0-alpha.1",
-  "note": "CI install-path 的被测 DSH 版本（唯一事实源）。2026-12-25 适配 0.4.0-alpha.1（Node 仍 ^24.22.3 || >=26.13.1；standard 预设：新增 progress-updates、delegation 组拆回顶层三个 subagent 行、移除 workflow-ptc/tool-workflow（workflow/ralph 已退役）、tool-plugin-manager disabled 改为 !ctx.get(profileContext)；0.4 移除 agent-tool-presentation 选择器，profile 直接挂原生/PTC 根注册表）。升级 DSH 时：改本文件 + docs/14 的 `dsh-target:` 行 + 适配预设，三处由 npm test 的 check-dsh-target 守卫强制一致。"
+  "dsh": "0.4.1-alpha.1",
+  "note": "CI install-path 的被测 DSH 版本（唯一事实源）。2026-12-31 适配 0.4.1-alpha.1：默认会话模式已是「智能体模式」（ptc，PTC 根注册表 + run_code + 生成 TypeScript SDK），「传统模式」= 原 standard；本包「PPT 工作室」预设从 standard 全量副本迁移为 ptc 全量副本（29 条组合行：含 tool-registry-ptc、tool-cua exposedTool:cua、动态 plugin-market；唯一有意差异 persona）。同步修复 workflowSection 缺少数值 order（0.4.x active section 校验会拒绝）。升级 DSH 时：改本文件 + docs/14 的 `dsh-target:` 行 + 适配预设，三处由 npm test 的 check-dsh-target 守卫强制一致。"
 }

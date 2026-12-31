@@ -1,7 +1,7 @@
 ---
 name: ppt-studio-diagram-layers
 description: 分层架构：层芯片 + 层带 + 居中箭头；层内一行排布，层间关系用标签写清。
-whenToUse: 分层架构、技术栈（层芯片 + 层带）——需要画这类图时加载；先读 skills/ppt-studio-diagram/mechanisms.md
+whenToUse: 分层架构、技术栈（层芯片 + 层带）——需要画这类图时加载；先加载 `ppt-studio-diagram` 总纲技能（其 mechanisms.md 在技能 resourceBase 内）
 ---
 # 分层架构（layers）· 手画配方
 

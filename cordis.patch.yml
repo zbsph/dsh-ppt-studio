@@ -8,7 +8,8 @@
 # `dsh plugin` 会在 profile 目录里跑 pnpm，然后核对 package.json 的 dsh.profile.bundles：
 # **声明了 dsh.bundle.patch 的依赖自动入栈**（本文件即由 package.json 的 dsh.bundle.patch 指向）。
 #
-# 装配模型（2026-09-26 **第四次修订：按预设隔离**）
+# 装配模型（2026-09-26 第四次修订：按预设隔离；2026-12-31 1.3.0：预设底座迁到 DSH 0.4.1
+# 默认的**智能体模式** ptc——29 行全量副本 + PPT 人格；模型只见 run_code，22 个工具成为 tools.ppt_* SDK 绑定）
 #   · 本行 = 把插件挂进 **profile 层**。`config.scope` 决定它的角色：
 #       - `auto`（缺省，= 本行现在写的值）：声明「PPT 工作室」预设，并给它追加一行**自定位行**
 #         （本包入口的绝对 `file://`）⇒ 预设的常驻组合会再挂本包一次（`scope: 'preset'`），

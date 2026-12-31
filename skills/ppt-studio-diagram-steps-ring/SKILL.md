@@ -1,14 +1,14 @@
 ---
 name: ppt-studio-diagram-steps-ring
 description: 步骤环：真圆 + 圆周编号点（更雅，优先）或卡片环（更快）；点与圆同心、标签留 ≥24px。
-whenToUse: 步骤环（真圆+编号点 或 卡片环）——需要画这类图时加载；先读 skills/ppt-studio-diagram/mechanisms.md
+whenToUse: 步骤环（真圆+编号点 或 卡片环）——需要画这类图时加载；先加载 `ppt-studio-diagram` 总纲技能（其 mechanisms.md 在技能 resourceBase 内）
 ---
 # 步骤环（steps-ring）· 手画配方
 
 > **优先级**：用户指令 > 本手册经验值 > 工具默认。本手册给的是启发式与反例，**不定义任何门禁数值**；
 
 ## 两种画法
-1. **卡片环**（快）：N 张卡沿椭圆分布 + 沿环直箭头（数值见 loop.md）。
+1. **卡片环**（快）：N 张卡沿椭圆分布 + 沿环直箭头（数值与画法见 `ppt-studio-diagram-loop` 技能）。
 2. **真圆 + 编号点**（更雅，旧版用的，**优先**）：ellipse 浅填充+主色描边 + 圆周上编号小圆点 + 圆外标签。
 
 ## 真圆数值

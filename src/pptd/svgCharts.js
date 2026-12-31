@@ -93,7 +93,9 @@ export function chartColors(chart) {
 
 const GRID = '#e2e8f0'
 const AXIS = '#cbd5e1'
-const TICK_TEXT = '#64748b'
+// 1.3.0：图表文字色/字体与原生图表（nativeChart.js txPr：Calibri/Microsoft YaHei，64748B）同源。
+const TICK_TEXT = '#64748B'
+const CHART_FONT_CSS = "Calibri, 'Microsoft YaHei', sans-serif"
 
 /**
  * 生成 SVG 字符串；viewBox 由调用方传入（px 坐标）。
@@ -181,10 +183,11 @@ export function chartSvg(chart, w, h) {
       const y1 = cy + r * Math.sin(angle)
       const x2 = cx + r * Math.cos(a2)
       const y2 = cy + r * Math.sin(a2)
-      if (frac > 0.0005) {
+      // 1.3.0：与导出 chartSp（val > 0 即产扇区，chartShapeCountOf 同判据）同口径——不再静默丢极小扇区。
+      if (frac > 0) {
         parts.push(`<path d="M${cx},${cy} L${x1.toFixed(1)},${y1.toFixed(1)} A${r},${r} 0 ${large} 1 ${x2.toFixed(1)},${y2.toFixed(1)} Z" fill="${colorOf(i)}"><title>${esc(m.categories[i])}: ${val}</title></path>`)
       }
-      if (m.opts.labels && frac > 0.0005) {
+      if (m.opts.labels && frac > 0) {
         const mid = angle + frac * Math.PI
         const lx = cx + (r + 10) * Math.cos(mid)
         const ly = cy + (r + 10) * Math.sin(mid)
@@ -199,17 +202,38 @@ export function chartSvg(chart, w, h) {
     if (!showAxes) return
     const cx = pad.l + slot * i + slot / 2
     const label = c.length > 8 ? c.slice(0, 8) + '…' : c
-    parts.push(`<text x="${cx.toFixed(1)}" y="${(pad.t + ih + 12).toFixed(1)}" font-size="9" fill="#475569" text-anchor="middle">${esc(label)}</text>`)
+    parts.push(`<text x="${cx.toFixed(1)}" y="${(pad.t + ih + 12).toFixed(1)}" font-size="9" fill="${TICK_TEXT}" text-anchor="middle">${esc(label)}</text>`)
     parts.push(`<line x1="${cx.toFixed(1)}" y1="${(pad.t + ih).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${(pad.t + ih + 3).toFixed(1)}" stroke="${AXIS}" stroke-width="1"/>`)
   })
 
   if (legend) parts.push(...renderLegend(legend, w, h, pad, legendItems))
 
-  return `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" xmlns="http://www.w3.org/2000/svg" style="display:block">${parts.join('')}</svg>`
+  return `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" xmlns="http://www.w3.org/2000/svg" style="display:block;font-family:${CHART_FONT_CSS}">${parts.join('')}</svg>`
+}
+
+/**
+ * 1.3.0：`render: 'vector'` 的唯一几何真相（预览 chartSvg 与导出 chartSp 共用）。
+ * vector 时 resolveChart 已强制 axes/labels/legend=false，因此 pad 恒为 12px 四边；
+ * 返回 { m, pad, iw, ih, n, slot, y0, y, maxV, minV, span }，坐标均为图表元素本地 px（0..w / 0..h）。
+ */
+export function vectorChartGeometry(chart, w, h) {
+  const m = resolveChart(chart)
+  const vals = m.series.flatMap((s) => s.values)
+  const maxV = Math.max(1e-9, ...vals)
+  const minV = Math.min(0, ...vals)
+  const span = Math.max(1e-9, maxV - minV)
+  const pad = { t: 12, r: 12, b: 12, l: 12 }
+  const iw = Math.max(1, w - pad.l - pad.r)
+  const ih = Math.max(1, h - pad.t - pad.b)
+  const n = m.categories.length
+  const slot = iw / Math.max(1, n)
+  const y0 = pad.t + (maxV / span) * ih
+  const y = (v) => pad.t + ((maxV - v) / span) * ih
+  return { m, pad, iw, ih, n, slot, y0, y, maxV, minV, span }
 }
 
 function labelText(x, y, text, anchor = 'middle') {
-  return `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" font-size="9" fill="#334155" text-anchor="${anchor}">${esc(text)}</text>`
+  return `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" font-size="9" fill="${TICK_TEXT}" text-anchor="${anchor}">${esc(text)}</text>`
 }
 
 /** 估算文本宽度（CJK 按 1em，其余 0.55em）——只用于图例排布，不需要精确。 */

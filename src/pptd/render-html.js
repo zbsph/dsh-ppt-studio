@@ -49,6 +49,8 @@ export function layoutStale(layout, currentHash) {
 /**
  * v0.9.1 常见 prst → clip-path polygon（百分比点，近似 OOXML prst 几何）。
  */
+// 1.3.0：预览默认字体栈与导出一致（导出未写 typeface 时继承 theme minorFont = Calibri / Microsoft YaHei）。
+const DEFAULT_FONT_CSS = "Calibri, 'Microsoft YaHei', sans-serif"
 const SHAPE_POLY = {
   triangle: '50% 0,0 100%,100% 100%',
   rightArrow: '0 30%,55% 30%,55% 0,100% 50%,55% 100%,55% 70%,0 70%',
@@ -58,13 +60,61 @@ const SHAPE_POLY = {
   leftRightArrow: '0 50%,25% 25%,25% 40%,75% 40%,75% 25%,100% 50%,75% 75%,75% 60%,25% 60%,25% 75%',
   pentagon: '50% 0,100% 38%,82% 100%,18% 100%,0 38%',
   hexagon: '25% 0,75% 0,100% 50%,75% 100%,25% 100%,0 50%',
-  chevron: '0 0,80% 0,100% 50%,80% 100%,0 100%,20% 50%',
-  parallelogram: '20% 0,100% 0,80% 100%,0 100%',
+  // 1.3.0：与 export-pptx shapeSp 的 avLst adj 对齐：chevron/parallelogram adj=25000 ⇒ 25%。
+  chevron: '0 0,75% 0,100% 50%,75% 100%,0 100%,25% 50%',
+  parallelogram: '25% 0,100% 0,75% 100%,0 100%',
   diamond: '50% 0,100% 50%,50% 100%,0 50%',
   octagon: '30% 0,70% 0,100% 30%,100% 70%,70% 100%,30% 100%,0 70%,0 30%',
   star5: '50% 0,61% 36%,98% 35%,68% 57%,79% 92%,50% 70%,21% 92%,32% 57%,2% 35%,39% 36%',
   flowchartDecision: '50% 0,100% 50%,50% 100%,0 50%',
   flowchartData: '20% 0,100% 0,80% 100%,0 100%',
+  // 1.3.0：此前缺该键 ⇒ 预览退化成普通矩形（导出写 prst=notchedRightArrow）。近似 OOXML preset。
+  notchedRightArrow: '0 30%,55% 30%,55% 0,100% 50%,55% 100%,55% 70%,0 70%,15% 50%',
+}
+
+/** OOXML prstDash 预设比例（线宽 d）：dash=4d/3d｜dot=d/3d｜dashDot=4d/3d/d/3d → SVG stroke-dasharray。 */
+function dashArrayOf(dash, width) {
+  const d = Number(width) || 1
+  if (dash === 'dash') return `${d * 4} ${d * 3}`
+  if (dash === 'dot') return `${d} ${d * 3}`
+  if (dash === 'dashDot') return `${d * 4} ${d * 3} ${d} ${d * 3}`
+  return ''
+}
+
+function isDashedLine(line) {
+  return !!(line && line.dash && line.dash !== 'solid')
+}
+
+function fmt(v) { return Number(v).toFixed(2) }
+
+function polyPointsPx(poly, w, h) {
+  return String(poly).split(',').map((pair) => {
+    const [px, py] = pair.trim().split(/\s+/)
+    return `${fmt(parseFloat(px) / 100 * w)},${fmt(parseFloat(py) / 100 * h)}`
+  }).join(' ')
+}
+
+/** 1.3.0：shape 的 line.dash 预览描边（SVG overlay，与导出 prstDash 同源）。返回 '' 表示走原 CSS solid border。 */
+function shapeDashOverlay(el, w, h, padPx) {
+  if (!el.line || !isDashedLine(el.line)) return ''
+  const sw = Number(el.line.width ?? 1)
+  const color = String(el.line.color ?? '#000000')
+  const dash = dashArrayOf(el.line.dash, sw)
+  const stroke = `fill="none" stroke="${color}" stroke-width="${sw}"` + (dash ? ` stroke-dasharray="${dash}"` : '')
+  let geom = ''
+  const kind = el.kind ?? 'rect'
+  if (kind === 'ellipse') {
+    geom = `<ellipse cx="${fmt(w / 2)}" cy="${fmt(h / 2)}" rx="${fmt(w / 2)}" ry="${fmt(h / 2)}" ${stroke}/>`
+  } else if (kind === 'roundRect' || kind === 'flowchartTerminator') {
+    const r = kind === 'roundRect' ? Math.min(w, h) * 0.08 : Math.min(w, h) / 2
+    geom = `<rect x="0" y="0" width="${fmt(w)}" height="${fmt(h)}" rx="${fmt(r)}" ry="${fmt(r)}" ${stroke}/>`
+  } else {
+    const poly = SHAPE_POLY[kind]
+    geom = poly
+      ? `<polygon points="${polyPointsPx(poly, w, h)}" ${stroke} stroke-linejoin="round"/>`
+      : `<rect x="0" y="0" width="${fmt(w)}" height="${fmt(h)}" ${stroke}/>`
+  }
+  return `<svg class="el-shape-stroke" style="position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">${geom}</svg>`
 }
 
 /** fill：'#hex' | {color, alpha} | {type: gradient, stops(可含 alpha), angle} → CSS background/fill。 */
@@ -149,42 +199,77 @@ function elementHtml(el, ctx, debug) {
   switch (el.type) {
     case 'text': {
       const s = el.style
+      // 1.3.0：默认字体栈对齐导出的 theme minorFont（未设 fontFamily 时导出省略 latin/ea）；
+      // 默认色对齐导出的 #000000；fitFontSize 是 layout.autoFitOf 的缩字结果（预览与导出同源）。
+      const fs = el.fitFontSize ?? s.fontSize
       const style = [
         pos,
-        `font-size:${s.fontSize}px;line-height:${s.lineHeight};color:${s.color ?? '#111'}`,
-        s.fontFamily ? `font-family:${s.fontFamily}` : '',
+        `font-size:${fs}px;line-height:${s.lineHeight ?? 1.2};color:${s.color ?? '#000000'}`,
+        `font-family:${s.fontFamily || DEFAULT_FONT_CSS}`,
         s.bold ? 'font-weight:bold' : '',
         s.italic ? 'font-style:italic' : '',
+        Number.isFinite(Number(s.letterSpacing)) && Number(s.letterSpacing) !== 0 ? `letter-spacing:${Number(s.letterSpacing)}px` : '',
         s.align ? `text-align:${s.align}` : '',
         debug ? 'outline:1px dashed rgba(220,38,38,0.5)' : '',
-        'overflow:visible;white-space:pre-wrap;word-break:break-word',
+        // 1.3.0：wrap:false 对齐导出 bodyPr wrap="none"（不折行，仅显式 \n 分段）；wrap:true 保持 pre-wrap。
+        `overflow:visible;white-space:${s.wrap === false ? 'pre' : 'pre-wrap'};word-break:${s.wrap === false ? 'normal' : 'break-word'}`,
       ].filter(Boolean).join(';')
-      return { html: `<div class="el" id="${esc(el.id)}" data-kind="text" style="${style}">${esc(el.content?.text ?? '')}</div>`, snap: snap({ style: s, metrics: el.metrics, text: el.content?.text ?? '' }) }
+      return { html: `<div class="el" id="${esc(el.id)}" data-kind="text" style="${style}">${esc(el.content?.text ?? '')}</div>`, snap: snap({ style: s, metrics: el.metrics, text: el.content?.text ?? '', ...(el.fitFontSize !== undefined ? { fitFontSize: el.fitFontSize, autoFit: el.autoFit } : {}) }) }
     }
     case 'shape': {
-      // v0.11 候选 C：custGeom → SVG path（任意几何；fill 支持 solid/rgba，渐变归主色近似——诚实降级）
+      // 1.3.0：custGeom → SVG path 与导出一致：渐变用 SVG linearGradient（alpha→stop-opacity），应用 rotation/dash。
       if (el.kind === 'custGeom' && el.path?.commands?.length) {
         const view = [Number(el.path.w ?? 100000), Number(el.path.h ?? 100000)]
-        const solid = typeof el.fill === 'string' ? el.fill
-          : el.fill?.type === 'gradient' ? (el.fill.stops?.[el.fill.stops.length - 1]?.color ?? '#CCCCCC')
-            : (el.fill?.color ?? '#CCCCCC')
-        const fillVal = el.fill?.alpha !== undefined || (el.fill?.type === 'gradient' && el.fill.stops?.some((s) => s.alpha !== undefined))
-          ? fillCss(el.fill) : solid
-        const stroke = el.line ? `${el.line.width}px solid ${el.line.color}` : 'none'
-        const svg = `<svg class="el" id="${esc(el.id)}" data-kind="shape" data-shape="custGeom" style="${pos};overflow:visible" viewBox="0 0 ${view[0]} ${view[1]}" preserveAspectRatio="none"><path d="${svgPathD(el.path)}" fill="${fillVal}" stroke="${el.line?.color ?? 'none'}" stroke-width="${el.line?.width ?? 0}"/></svg>`
+        const gid = `cg-${String(el.id ?? 'x').replace(/[^\w\u4e00-\u9fff-]/g, '_')}`
+        let defs = ''
+        let fillVal = 'none'
+        if (typeof el.fill === 'string') fillVal = el.fill
+        else if (el.fill && el.fill.type === 'gradient') {
+          const stops = (el.fill.stops ?? []).map((s) => {
+            const pos = Math.max(0, Math.min(100, Number(s.pos) || 0))
+            const op = s.alpha !== undefined ? ` stop-opacity="${Math.max(0, Math.min(1, Number(s.alpha) / 100))}"` : ''
+            return `<stop offset="${pos}%" stop-color="${s.color}"${op}/>`
+          }).join('')
+          if (stops) {
+            const ang = (Number.isFinite(Number(el.fill.angle)) ? Number(el.fill.angle) : 90) * Math.PI / 180
+            const dx = Math.cos(ang), dy = Math.sin(ang)
+            const x1 = (0.5 - 0.5 * dx).toFixed(4), y1 = (0.5 - 0.5 * dy).toFixed(4)
+            const x2 = (0.5 + 0.5 * dx).toFixed(4), y2 = (0.5 + 0.5 * dy).toFixed(4)
+            defs = `<defs><linearGradient id="${gid}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}">${stops}</linearGradient></defs>`
+            fillVal = `url(#${gid})`
+          }
+        } else if (el.fill && el.fill.color) fillVal = fillCss(el.fill)
+        const sw = Number(el.line?.width ?? 0)
+        const dash = el.line ? dashArrayOf(el.line.dash, sw) : ''
+        const strokeAttrs = el.line
+          ? `stroke="${el.line.color ?? '#000000'}" stroke-width="${sw}"${dash ? ` stroke-dasharray="${dash}"` : ''}`
+          : 'stroke="none"'
+        const rot = Number(el.rotation || 0)
+        const style = `${pos};overflow:visible${rot ? `;transform:rotate(${rot}deg);transform-origin:center` : ''}`
+        const svg = `<svg class="el" id="${esc(el.id)}" data-kind="shape" data-shape="custGeom" style="${style}" viewBox="0 0 ${view[0]} ${view[1]}" preserveAspectRatio="none">${defs}<path d="${svgPathD(el.path)}" fill="${fillVal}" ${strokeAttrs}/></svg>`
         return { html: svg, snap: snap({ shape: el.kind, fill: el.fill, path: el.path, rotation: el.rotation }) }
       }
-      let css = pos
-      if (el.kind === 'ellipse') css += ';border-radius:50%'
-      else if (el.kind === 'roundRect' || el.kind === 'flowchartTerminator') css += ';border-radius:8px'
+      const dashed = isDashedLine(el.line)
+      let geomCss = ''
+      if (el.kind === 'ellipse') geomCss += ';border-radius:50%'
+      else if (el.kind === 'roundRect') geomCss += `;border-radius:${fmt(Math.min(w, h) * 0.08)}px`
+      else if (el.kind === 'flowchartTerminator') geomCss += `;border-radius:${fmt(Math.min(w, h) / 2)}px`
       else if (el.kind === 'flowchartProcess') { /* rect */ }
       else {
         const poly = SHAPE_POLY[el.kind]
-        if (poly) css += `;clip-path:polygon(${poly})`
+        if (poly) geomCss += `;clip-path:polygon(${poly})`
       }
-      if (el.fill) css += `;background:${fillCss(el.fill)}`
+      const fillCssVal = el.fill ? `background:${fillCss(el.fill)}` : ''
+      const rotCss = el.rotation ? `;transform:rotate(${el.rotation}deg)` : ''
+      if (dashed) {
+        // 1.3.0：虚线 shape = 外层定位/旋转 + 内层填充（clip/radius） + SVG 描边 overlay（与导出 prstDash 同源）。
+        const fillInner = `<div style="position:absolute;left:0;top:0;width:100%;height:100%;${[fillCssVal, geomCss.replace(/^;/, '')].filter(Boolean).join(';')}"></div>`
+        return { html: `<div class="el" id="${esc(el.id)}" data-kind="shape" data-shape="${el.kind}" style="${pos}${rotCss}">${fillInner}${shapeDashOverlay(el, w, h)}</div>`, snap: snap({ shape: el.kind, fill: el.fill, rotation: el.rotation }) }
+      }
+      let css = pos + geomCss
+      if (fillCssVal) css += `;${fillCssVal}`
       if (el.line) css += `;border:${el.line.width}px solid ${el.line.color}`
-      if (el.rotation) css += `;transform:rotate(${el.rotation}deg)`
+      if (rotCss) css += rotCss
       return { html: `<div class="el" id="${esc(el.id)}" data-kind="shape" data-shape="${el.kind}" style="${css}"></div>`, snap: snap({ shape: el.kind, fill: el.fill, rotation: el.rotation }) }
     }
     case 'line': {
@@ -215,7 +300,8 @@ function elementHtml(el, ctx, debug) {
       const startAttr = arrow === 'both' ? ` marker-start="url(#${markerStartId})"` : ''
       const endAttr = arrow === 'none' ? '' : ` marker-end="url(#${markerEndId})"`
       const polylinePoints = points.map(([px, py]) => `${px},${py}`).join(' ')
-      const svg = `<svg id="${esc(el.id)}" data-kind="line" style="position:absolute;left:${x}px;top:${y}px;width:${w}px;height:${h}px;pointer-events:none" viewBox="${x} ${y} ${w} ${h}" xmlns="http://www.w3.org/2000/svg">${markerDefs}<polyline points="${polylinePoints}" fill="none" stroke="${color}" stroke-width="${strokeW}" stroke-linejoin="round"${dashAttr}${startAttr}${endAttr}/></svg>`
+      // 1.3.0：补 class="el"——measure 脚本只采集 .el，此前 line 元素不进 measured.json（元素契约漏项）。
+      const svg = `<svg class="el" id="${esc(el.id)}" data-kind="line" style="position:absolute;left:${x}px;top:${y}px;width:${w}px;height:${h}px;pointer-events:none" viewBox="${x} ${y} ${w} ${h}" xmlns="http://www.w3.org/2000/svg">${markerDefs}<polyline points="${polylinePoints}" fill="none" stroke="${color}" stroke-width="${strokeW}" stroke-linejoin="round"${dashAttr}${startAttr}${endAttr}/></svg>`
       return { html: svg, snap: snap({ points: el.points }) }
     }
     case 'image': {
@@ -223,11 +309,26 @@ function elementHtml(el, ctx, debug) {
       return { html: `<img class="el" id="${esc(el.id)}" data-kind="image" style="${pos};object-fit:${fit}" src="${esc(mediaSrc(el.src))}" />`, snap: snap({ src: el.src, fit: el.fit }) }
     }
     case 'table': {
-      const rows = [el.header ? el.cols : null, ...el.rows].filter(Boolean)
+      // 1.3.0：表格预览与导出（tableFrame）三处对齐：等宽列/等高行、无边框、表头 DDEBF7+bold、
+      // 文字 #1F2937、padding 3.6/1.8pt（=marL/R 45720 / marT/B 22860 EMU）、默认字体栈。
+      const header = el.header !== false
+      const rows = [header ? el.cols : null, ...el.rows].filter(Boolean)
+      const ncols = Math.max(1, ...rows.map((r) => r.length))
       // 字号取 normalizePage 算好的 fontPt（= max(11, theme.minFontSize)）——预览与成品同一来源。
       // 此前这里硬编码 12px、成品硬编码 11pt：同一份内容两层不一致，且都绕开了 audit 的字号下限。
       const cellPt = Number(el.fontPt) || 11
-      const html = `<table class="el" id="${esc(el.id)}" data-kind="table" style="${pos};border-collapse:collapse"><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td style="border:1px solid #cbd5e1;padding:4px 8px;font-size:${cellPt}px">${esc(c ?? '')}</td>`).join('')}</tr>`).join('')}</tbody></table>`
+      const rowH = rows.length ? h / rows.length : h
+      const tableStyle = `${pos};border-collapse:collapse;table-layout:fixed;font-family:${DEFAULT_FONT_CSS};color:#1F2937;line-height:1.2`
+      const trs = rows.map((r, ri) => {
+        const isH = header && ri === 0
+        const tds = Array.from({ length: ncols }, (_, ci) => {
+          const c = r[ci]
+          const hStyle = isH ? 'background:#DDEBF7;font-weight:bold;' : ''
+          return `<td style="padding:1.8px 3.6px;font-size:${cellPt}px;vertical-align:middle;${hStyle}">${esc(c ?? '')}</td>`
+        }).join('')
+        return `<tr style="height:${fmt(rowH)}px">${tds}</tr>`
+      }).join('')
+      const html = `<table class="el" id="${esc(el.id)}" data-kind="table" style="${tableStyle}"><tbody>${trs}</tbody></table>`
       return { html, snap: snap({ cols: el.cols.length, rows: el.rows.length, fontPt: cellPt, metrics: el.metrics }) }
     }
     case 'chart': {
@@ -311,7 +412,7 @@ export async function renderDeck(ctx, { out = 'preview', debug = false } = {}) {
       parts.push(`<div class="el sa-guide" style="position:absolute;left:${sa.left}px;top:${sa.top}px;width:${Math.max(0, ctx.size.width - sa.left - sa.right)}px;height:${Math.max(0, ctx.size.height - sa.top - sa.bottom)}px;border:2px dashed rgba(0,150,255,.75);pointer-events:none"></div>`)
     }
     const name = slug(page.name, page.index)
-    const html = `<!doctype html><html><head><meta charset="utf-8"><style>*{box-sizing:border-box;margin:0}body{background:#64748b} .slide{position:relative;width:${ctx.size.width}px;height:${ctx.size.height}px;background:${bgRes.css};box-shadow:0 2px 12px rgba(0,0,0,.3);overflow:hidden}</style></head><body><div class="slide">${parts.join('')}</div></body></html>`
+    const html = `<!doctype html><html><head><meta charset="utf-8"><style>*{box-sizing:border-box;margin:0}body{background:#64748b} .slide{position:relative;width:${ctx.size.width}px;height:${ctx.size.height}px;background:${bgRes.css};box-shadow:0 2px 12px rgba(0,0,0,.3);overflow:hidden;font-family:${DEFAULT_FONT_CSS}}</style></head><body><div class="slide">${parts.join('')}</div></body></html>`
     await writeFile(join(outDir, `${name}.html`), html)
     pageFiles.push(`${name}.html`)
     if (!sharedStyle) sharedStyle = html.match(/<style>[\s\S]*?<\/style>/)?.[0] ?? ''
@@ -329,6 +430,9 @@ export async function renderDeck(ctx, { out = 'preview', debug = false } = {}) {
       expectedOutOfSafeArea: page.page.expectedOutOfSafeArea ?? [],
       contrastExempt: page.page.contrastExempt ?? [],
       overlapMode: page.page.overlapMode ?? 'declared',
+      // 1.3.0：页面级关系容差覆盖与块展开记录（ppt_verify 吃快照，不能只在 YAML 里有）。
+      ...(page.page.relationTolerance !== undefined ? { relationTolerance: page.page.relationTolerance } : {}),
+      blocksExpanded: page.blocks ?? [],
       // 阶段 A：**逻辑组合必须随 layout.json 落盘**——`ppt_verify` 吃的是 layout.json，
       // 不透传则"结构关系/豁免/图专属检查"在门禁这一层凭空消失（本轮修过同型问题：normalizePage 白名单吞字段）。
       groups: page.page.groups ?? [],

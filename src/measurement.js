@@ -115,6 +115,9 @@ export async function measureLayout(dir, { edge } = {}) {
   await sweepStaleMeasureTmp(join(dir, 'preview'), tmp)
   await mkdir(tmp, { recursive: true })
   const pages = []
+  // 1.3.0：缺测页/失败页必须随 measured.json 落盘（此前只在 notes 里，verify 无法发现缺页）。
+  const missingPages = []
+  const failedPages = []
   const t0 = Date.now()
   try {
     // 并发测量（D5 基准：顺序 3.2s/页 → 并发 4 ≈ 0.9s/页；Edge 每页独立实例无共享状态）
@@ -165,7 +168,11 @@ export async function measureLayout(dir, { edge } = {}) {
     await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()))
     for (let i = 0; i < results.length; i++) {
       if (results[i]) pages.push(results[i])
-      else if (errors[i]) notes.push(`⚠ ${errors[i]}；该页无实测数据`)
+      else {
+        missingPages.push(i + 1)
+        if (errors[i]) notes.push(`⚠ ${errors[i]}；该页无实测数据`)
+        failedPages.push({ pageNo: i + 1, error: errors[i] || '未知错误（该页无测量结果）' })
+      }
     }
   } finally {
     // 尽力而为 + 短重试：Edge 句柄释放有延迟，EBUSY/EPERM 不该让测量失败
@@ -175,10 +182,14 @@ export async function measureLayout(dir, { edge } = {}) {
     browser: 'Edge/Chrome headless',
     ts: new Date().toISOString(),
     size: { width: ctx.size.width, height: ctx.size.height },
+    // 1.3.0：与 layout.json 绑定同一 inputsHash（verify measured=true 校验新鲜度；旧文件缺该字段须重测）。
+    inputsHash: r.layout?.inputsHash ?? null,
     pages,
+    missingPages,
+    failedPages,
   }
   await writeFile(join(r.outDir, 'measured.json'), JSON.stringify(measured, null, 2))
-  return { measured, outDir: r.outDir, browser, pages: pages.length, notes, elapsedMs: Date.now() - t0 }
+  return { measured, outDir: r.outDir, browser, pages: pages.length, missingPages, notes, elapsedMs: Date.now() - t0 }
 
 /**
  * 删除目录：对 EBUSY/EPERM 做短重试后放弃（临时目录清理不该让主流程失败）。

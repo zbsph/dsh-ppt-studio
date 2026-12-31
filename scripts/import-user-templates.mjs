@@ -1,8 +1,9 @@
 /**
  * 批量收纳用户模板（一次性/可复用）：<目录>/*.pptx → ppt_import → registerTemplate → 清临时。
  * 全部内容（页面/媒体/预览图）复制到模板库 templates/<id>/，完成后源目录可安全删除。
- * 用法：node scripts/import-user-templates.mjs [目录]（缺省桌面 ppt模板库）
+ * 用法：node scripts/import-user-templates.mjs [目录]（缺省 env PPT_TEMPLATE_LIBRARY 或 templates/_source-pptx）
  */
+import { existsSync } from 'node:fs'
 import { join, dirname, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { rm, mkdir, readdir } from 'node:fs/promises'
@@ -13,8 +14,9 @@ import { renderDeck } from '../lib/pptd/render-html.js'
 import { verifyDeck } from '../lib/verify.js'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const src = process.argv[2] ?? 'C:/Users/11867/Desktop/ppt模板库'
+const src = process.argv[2] ?? process.env.PPT_TEMPLATE_LIBRARY ?? join(root, 'templates', '_source-pptx')
 const work = join(root, 'examples', 'tpl-import-work')
+if (!existsSync(src)) { console.error('✗ 源目录不存在：' + src + '（传目录参数或设置 PPT_TEMPLATE_LIBRARY）'); process.exit(1) }
 
 const files = (await readdir(src)).filter((f) => /\.pptx$/i.test(f))
 if (!files.length) { console.log('无 .pptx'); process.exit(0) }

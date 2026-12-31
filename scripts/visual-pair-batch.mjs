@@ -28,8 +28,9 @@ if (!oldDir || !newDir || !outDir) {
   console.log('用法：node scripts/visual-pair-batch.mjs --old <旧图目录> --new <新图目录> --out <输出目录>')
   process.exit(2)
 }
-const py = process.env.PPTD_PYTHON ?? 'C:\\Users\\11867\\.dsh\\dsh-runtimes\\dsh-primary-runtime\\dependencies\\python\\python.exe'
-if (!existsSync(py)) { console.log('✗ 找不到 python：' + py); process.exit(1) }
+const py = process.env.PPTD_PYTHON ?? (process.platform === 'win32' ? 'python' : 'python3')
+const pyProbe = spawnSync(py, ['-c', 'import PIL'], { encoding: 'utf8' })
+if (pyProbe.status !== 0) { console.log('✗ 找不到可用 python/Pillow：' + py + '（可用 PPTD_PYTHON 指定解释器）'); process.exit(1) }
 
 const index = (dir) => {
   const m = new Map()

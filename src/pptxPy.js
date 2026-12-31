@@ -104,6 +104,8 @@ export function genPythonScript(ctx) {
   py.push('        if st.get("bold"): f.bold = True')
   py.push('        f.color.rgb = rgb(st.get("color"))')
   py.push('        if st.get("fontFamily"): f.name = st["fontFamily"]')
+  // 1.3.0：python-pptx fallback 也保留 letterSpacing（DrawingML a:rPr@spc = 1/100 pt；与 PPDD 主引擎/预览一致）
+  py.push('        if st.get("letterSpacing") is not None: run._r.get_or_add_rPr().set("spc", str(int(round(float(st["letterSpacing"]) * 100))))')
   py.push('        p.alignment = {"left": PP_ALIGN.LEFT, "center": PP_ALIGN.CENTER, "right": PP_ALIGN.RIGHT}.get(st.get("align"), PP_ALIGN.LEFT)')
   py.push('        p.line_spacing = st.get("lineHeight", 1.2)')
   py.push('        fit_font(f, line, b[2], b[3])')

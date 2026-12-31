@@ -1,15 +1,15 @@
 pageType: content
 expectedOverlaps:
-  - { pair: [lb0, a0] }
-  - { pair: [lb3, a0] }
-  - { pair: [lb3, a1] }
-  - { pair: [lb1, a1] }
-  - { pair: [lb1, a2] }
-  - { pair: [lb2, a2] }
-  - { pair: [lb2, a3] }
-  - { pair: [lb3, a3] }
-  - { pair: [lb3, a4] }
-  - { pair: [lb0, a4] }
+  - { pair: [lb0, a0], reason: "箭头跨越承载条（示意图设计意图）" }
+  - { pair: [lb3, a0], reason: "箭头跨越承载条（示意图设计意图）" }
+  - { pair: [lb3, a1], reason: "箭头跨越承载条（示意图设计意图）" }
+  - { pair: [lb1, a1], reason: "箭头跨越承载条（示意图设计意图）" }
+  - { pair: [lb1, a2], reason: "箭头跨越承载条（示意图设计意图）" }
+  - { pair: [lb2, a2], reason: "箭头跨越承载条（示意图设计意图）" }
+  - { pair: [lb2, a3], reason: "箭头跨越承载条（示意图设计意图）" }
+  - { pair: [lb3, a3], reason: "箭头跨越承载条（示意图设计意图）" }
+  - { pair: [lb3, a4], reason: "箭头跨越承载条（示意图设计意图）" }
+  - { pair: [lb0, a4], reason: "箭头跨越承载条（示意图设计意图）" }
 elements:
   - elementId: title
     elementType: text

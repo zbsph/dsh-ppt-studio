@@ -1,7 +1,7 @@
 ---
 name: ppt-studio-diagram-funnel
 description: 漏斗/金字塔：custGeom 真梯形逐段收窄（段间严丝合缝）；段内标签声明在段内。
-whenToUse: 漏斗、金字塔（custGeom 梯形逐段收窄）——需要画这类图时加载；先读 skills/ppt-studio-diagram/mechanisms.md
+whenToUse: 漏斗、金字塔（custGeom 梯形逐段收窄）——需要画这类图时加载；先加载 `ppt-studio-diagram` 总纲技能（其 mechanisms.md 在技能 resourceBase 内）
 ---
 # 漏斗（funnel）· 手画配方
 

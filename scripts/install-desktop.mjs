@@ -157,7 +157,7 @@ function restoreProfile(dir, box) {
 // ── 两套 pnpm ───────────────────────────────────────────────────────────────
 // 必须自己引号化：Node 的 `shell: true` **不引号化命令本身**，而桌面端的路径含空格
 // （`…\Programs\DeepSeek Harness\resources\runtime\bin\node.cmd`）——实测会退化成
-// `'C:\Users\11867\AppData\Local\Programs\DeepSeek' is not recognized`。
+// `'C:\Users\<user>\AppData\Local\Programs\DeepSeek' is not recognized`。
 const SHQ = (s) => {
   const str = String(s)
   if (!/[\s"']/.test(str)) return str

@@ -464,7 +464,7 @@ const { lossAuditLine } = await import('../lib/pptd/loss-audit.js')
 const lossAuditJson = JSON.parse(await (await import('node:fs/promises')).readFile(join(bandDeck, 'imported', 'loss-audit.json'), 'utf8'))
 ok('启发B：ppt_import 落盘 loss-audit.json（7 类齐全且每类 count === evidence.length）',
   lossAuditJson.version === 1
-    && lossAuditJson.categories.map((c) => c.id).join(',') === 'animation,effect,hyperlink,transition,smartart,media,gradient'
+    && lossAuditJson.categories.map((c) => c.id).join(',') === 'animation,effect,hyperlink,transition,smartart,media,gradient,chart,picture-fill,table,image-crop,transform,layout'
     && lossAuditJson.categories.every((c) => c.count === c.evidence.length),
   `version=${lossAuditJson.version}｜类别=${lossAuditJson.categories.map((c) => c.id).join(',')}`)
 ok('启发B：自产导出回环审计 **0 命中**（防误报：空 a:effectLst / 主题 effectStyleLst 不算阴影）',
@@ -553,6 +553,18 @@ ok('v0.6.2：随包模板每套都自包含（元数据齐 + 有预览图）',
     ok('v1.0.6：随包模板拒删（提示"升级会重新出现"），且文件确实还在',
       !!libRefuse && /随包/.test(libRefuse.message) && existsSync(join(tplMod.TEMPLATES_DIR, 'business-blue', 'template.yaml')),
       libRefuse?.message?.slice(0, 46) ?? '(没拦住)')
+    // 2026-12-31 安全回归：模板 id 路径穿越（旧实现 join(base,id) 后可删除任意含 template.yaml 的目录）
+    const evilDir = join(libHome, 'outside-evil')
+    await mkdir(evilDir, { recursive: true })
+    const fspT = await import('node:fs/promises')
+    await fspT.writeFile(join(evilDir, 'template.yaml'), 'id: evil\n', 'utf8')
+    await fspT.writeFile(join(evilDir, 'deck.yaml'), 'version: 1\n', 'utf8')
+    let traversalDir = false, traversalRemove = false
+    try { tplMod.templateDirOf('../../outside-evil') } catch { traversalDir = true }
+    try { await tplMod.removeTemplate('../../outside-evil') } catch { traversalRemove = true }
+    ok('v1.3.0：模板 id 路径穿越被拒绝（templateDirOf/removeTemplate 抛错；越界目录未被读取/删除）',
+      traversalDir && traversalRemove && existsSync(join(evilDir, 'template.yaml')) && existsSync(join(evilDir, 'deck.yaml')),
+      `dirBlocked=${traversalDir}｜removeBlocked=${traversalRemove}｜越界目录仍在=${existsSync(evilDir)}`)
   } finally {
     // 这里**不**恢复 DSH_HOME、也不删 SMOKE_HOME：隔离是本轮 smoke 的全局前提（见文件顶部），
     // 整轮结束后统一恢复与清理。
@@ -651,7 +663,7 @@ await (await import('node:fs/promises')).rm(join(tplMod.userTemplatesDir(), regI
 // ── 19. v0.6.0：对话内预览（ppt_preview）——预览根构建 + 同源相对 URL ────
 const { buildPreview } = await import('../lib/preview-server.js')
 const pv = await buildPreview(bandDeck)
-ok('v0.6：预览构建（token/相对 URL/页数）', pv.token.length === 10 && pv.url.includes('/ppt-preview/') && pv.overviewUrl.endsWith('/pages/deck.html') && pv.pages === 3, pv.url)
+ok('v0.6：预览构建（token/相对 URL/页数）', pv.token.length === 32 && pv.url.includes('/ppt-preview/') && pv.overviewUrl.endsWith('/pages/deck.html') && pv.pages === 3, pv.url)
 const pvPages = await (await import('node:fs/promises')).readdir(join(pv.previewRoot, 'pages'))
 ok('v0.6：预览根 pages 完整（3 页 + 整览）', pvPages.includes('deck.html') && pvPages.filter((f) => f.endsWith('.html')).length === 4)
 const pvMedia = await buildPreview(mediaDeck)
@@ -1048,19 +1060,19 @@ ok('v0.12：测量脚本注入（raw text 不转义 <）——script 原样嵌�
 //   整条 M2 通道在"报通过"（绿灯），且"实测无溢出"与"通道失效"在输出上不可区分。
 //   现在跨档配对键是**两侧都写、都是 1 基**的 `pageNo`；`index` 退回"各自文件的内部数组下标"（都 0 基）。
 //   下面这条夹具自证就是防"有人把夹具改回那个掩盖 bug 的形状"。
-const xLayout = { pages: [{ pageNo: 1, index: 0, elements: [
+const xLayout = { inputsHash: 'fixture-hash', pages: [{ pageNo: 1, index: 0, elements: [
   { id: 't1', kind: 'text', bounds: { x: 0, y: 0, w: 100, h: 50 }, metrics: { overflowY: 0, lines: 2 } },
   { id: 't2', kind: 'text', bounds: { x: 0, y: 0, w: 100, h: 50 }, metrics: { overflowY: 5, lines: 2 } },
   { id: 't3', kind: 'text', bounds: { x: 0, y: 0, w: 100, h: 50 }, metrics: { overflowY: 8, lines: 2 } },
 ] }] }
-const xMeasured = { pages: [{ pageNo: 1, index: 0, elements: [
+const xMeasured = { inputsHash: 'fixture-hash', pages: [{ pageNo: 1, index: 0, elements: [
   { id: 't1', kind: 'text', overflowY: 6, lines: 3 },     // 估算 0 / 实测 6 → 漏报 error
   { id: 't2', kind: 'text', overflowY: 4, lines: 2 },     // 估算 5 / 实测 4 → 复现 warning
   { id: 't3', kind: 'text', overflowY: 0.5, lines: 2 },   // 估算 8 / 实测 0.5 → relief warning
 ] }] }
 ok('v0.12：实测交叉夹具复刻真契约（两侧都带 1 基 pageNo 配对键，index 只是内部下标）',
   xLayout.pages.every((p, i) => p.pageNo === i + 1) && xMeasured.pages.every((p, i) => p.pageNo === i + 1)
-  && xLayout.pages.length === xMeasured.pages.length,
+  && xLayout.pages.length === xMeasured.pages.length && xLayout.inputsHash === xMeasured.inputsHash,
   `L.pageNo=${xLayout.pages.map((p) => p.pageNo)}｜M.pageNo=${xMeasured.pages.map((p) => p.pageNo)}`)
 const xR = mcc(xLayout, xMeasured)
 ok('v0.12：实测交叉——估算漏报 → error（M2 核心捕获）', xR.some((f) => f.code === 'measured-overflow' && f.severity === 'error' && f.id === 't1'), JSON.stringify(xR))
@@ -1585,7 +1597,7 @@ await (await import('node:fs/promises')).rm(sl.out, { force: true })
   const lctx = await resolveDeck(lp)
   const lr = await renderDeck(lctx, { out: 'preview' })
   const lhtml = await fsp.readFile(join(lr.outDir, lr.htmlFiles[0]), 'utf8')
-  const svgOf = (id) => (lhtml.match(new RegExp(`<svg id="${id}"[\\s\\S]*?</svg>`)) ?? [''])[0]
+  const svgOf = (id) => (lhtml.match(new RegExp(`<svg[^>]*\\bid="${id}"[\\s\\S]*?</svg>`)) ?? [''])[0]
   const svgPoly = svgOf('poly')
   const svgStraight = svgOf('straight')
   const layoutLine = lr.layout.pages[0].elements.find((e) => e.id === 'poly')
@@ -1829,6 +1841,17 @@ ok('★老用户不受影响：新增内容只出现在标准档（quick 档逐�
     const now = routerMod.workflowSection(v.taskType, { ...baseCfg, quick: true }).text
     return now === v.lines.join('\n')
   }), '')
+const wfProbe = routerMod.workflowSection('from-scratch', { ...baseCfg, quick: false })
+ok('0.4.1 契约：workflowSection 返回有限数字 order（3300；缺失会触发 system/message active section 校验/序列化失败，issue #4）',
+  Number.isFinite(wfProbe.order) && wfProbe.order === routerMod.PPT_WORKFLOW_ORDER && wfProbe.order >= 3100 && wfProbe.order < 5000,
+  `order=${JSON.stringify(wfProbe.order)}｜常量=${routerMod.PPT_WORKFLOW_ORDER}`)
+ok('智能体模式迁移：完整/快速工作流段都含 run_code + tools.ppt_* 调用约定；模板状态进入提示段',
+  ['from-scratch', 'edit'].every((t) => {
+    const a = routerMod.workflowSection(t, { ...baseCfg, quick: false }).text
+    const b = routerMod.workflowSection(t, { ...baseCfg, quick: true }).text
+    return a.includes('tools.ppt_*') && b.includes('tools.ppt_*') && a.includes('run_code') && b.includes('run_code')
+  }) && routerMod.workflowSection('from-scratch', { ...baseCfg, quick: false, template: 'business-blue' }).text.includes('business-blue'),
+  'PTC 约定命中完整/快速；template 状态已进入提示段')
 
 // ── 34. 连线方向（2026-09-14 真实反馈：网页预览对、PowerPoint 里线镜像 / × 少一笔）──────
 // 根因：straightConnector1 只画包围盒左上→右下，真实走向必须靠 flipH/flipV；
@@ -2024,7 +2047,7 @@ verifyLines.forEach((line, i) => {
     if (/'error'/.test(window)) errorCodes.add(m[1])
   }
 })
-const EXPECTED_ERROR_CODES = ['theme-conformance', 'out-of-page', 'out-of-safe-area', 'text-overflow', 'table-overflow', 'content-collision', 'unexpected-overlap', 'measured-overflow', 'measured-unpaired']
+const EXPECTED_ERROR_CODES = ['theme-conformance', 'out-of-page', 'out-of-safe-area', 'text-overflow', 'table-overflow', 'content-collision', 'text-over-text', 'unexpected-overlap', 'measured-overflow', 'measured-unpaired']
 const sameSet = (a, b) => a.size === b.length && b.every((x) => a.has(x))
 ok('手册 vs 源码：门禁错误码清单与 verify.js 一致（错误码增删会被当场抓到）',
   sameSet(errorCodes, EXPECTED_ERROR_CODES),
@@ -2095,8 +2118,8 @@ ok('手册 vs 源码：讲稿通道口径与导出器**双向一致**（实现�
   implExportsNotes ? (docSaysExports && !docSaysNoExport) : (!docSaysExports && docSaysNoExport),
   `实现${implExportsNotes ? '会' : '不会'}导出备注；手册${docSaysExports ? '说会' : '未说会'}${docSaysNoExport ? '、且仍写着不导出' : ''}`)
 
-// 37.9 缩字下限的常量必须与导出器一致（手册写死了 6pt / 60%，代码改了要能被抓到）
-const floorM = exportSrc.match(/Math\.max\((\d+),\s*Math\.round\(origSize \*\s*([\d.]+)\)\)/)
+// 37.9 缩字下限的常量必须与导出器一致（手册写死了 6pt / 60%，代码改了要能被抓到）；1.3.0 起决策在 layout.js autoFitOf
+const floorM = readLib(join('pptd', 'layout.js')).match(/Math\.max\((\d+),\s*Math\.round\(origSize \*\s*([\d.]+)\)\)/) ?? exportSrc.match(/Math\.max\((\d+),\s*Math\.round\(origSize \*\s*([\d.]+)\)\)/)
 const floorPt = floorM ? Number(floorM[1]) : 0
 const floorPct = floorM ? Math.round(Number(floorM[2]) * 100) : 0
 const floorClaimed = floorPt > 0 && new RegExp(`max\\(${floorPt}pt, ${floorPct}% 原字号\\)`).test(manualText)
@@ -2620,12 +2643,18 @@ ok('bundle：已转为公开发布 npm（无 private + publishConfig.access=publ
   const libStale = srcFiles.filter((f) => libSet.has(f) && !readFileSync(join(srcDir, f)).equals(readFileSync(join(libDir, f))))
   const ignored = /^lib\/\s*$/m.test(readFileSync(join(root, '.gitignore'), 'utf8'))
   let tracked = null
+  let untrackedKnown = []
   if (existsSync(join(root, '.git'))) {
-    tracked = (spawnSync('git', ['ls-files', 'lib'], { cwd: root, encoding: 'utf8' }).stdout ?? '').trim().split('\n').filter(Boolean).length
+    const ls = (args) => (spawnSync('git', args, { cwd: root, encoding: 'utf8' }).stdout ?? '').trim().split('\n').filter(Boolean)
+    const trackedSet = new Set(ls(['ls-files', 'lib']))
+    tracked = trackedSet.size
+    // 工作树里新加但尚未提交的 lib 文件（与同名未跟踪 src 对应）：本地门禁允许，CI 在 npm test 后检查 `git status --porcelain -- lib` 负责堵提交遗漏
+    const untrackedSet = new Set(ls(['ls-files', '--others', '--exclude-standard', 'lib']))
+    untrackedKnown = libFiles.filter((f) => !trackedSet.has('lib/' + f) && untrackedSet.has('lib/' + f))
   }
-  ok('bundle：lib/ 已提交且与 src/ 逐字节一致（git 安装只拿已提交内容——缺 lib 则插件挂不上）',
-    libMissing.length === 0 && libStale.length === 0 && !ignored && (tracked === null || tracked >= libFiles.length),
-    `lib=${libFiles.length} 文件｜src=${srcFiles.length}｜缺失=${libMissing.length}｜不一致=${libStale.length}｜.gitignore 忽略=${ignored}｜git 跟踪=${tracked ?? '无 .git 跳过'}`)
+  ok('bundle：lib/ 与 src/ 逐字节一致、未被忽略，且全部被 git 跟踪（未提交新文件本地允许；提交遗漏由 CI 构建后 git status 检查拦截）',
+    libMissing.length === 0 && libStale.length === 0 && !ignored && (tracked === null || tracked + untrackedKnown.length >= libFiles.length),
+    `lib=${libFiles.length} 文件｜src=${srcFiles.length}｜缺失=${libMissing.length}｜不一致=${libStale.length}｜.gitignore 忽略=${ignored}｜git 跟踪=${tracked ?? '无 .git 跳过'}｜未提交新增=${untrackedKnown.length ? untrackedKnown.join(',') : '无'}`)
 }
 
 // 包名是**单一事实源**：改名必须同步 cordis.patch.yml（漏 = 装了不生效）与预设里的插件行（若存在）。
@@ -2707,12 +2736,12 @@ ok('bundle：已转为公开发布 npm（无 private + publishConfig.access=publ
   ok('§40 自定位行：入口文件真实存在（拿不到入口就不追加该行——宁可不隔离，也不加一行注定 broken 的）',
     selfRow !== null && existsSync(fileURLToPath(selfRow.name)), String(selfRow?.name))
 
-  // ── 缺省档（auto）：声明 28 行（27 + 自定位行）→ 预设档实例未出现 ⇒ 自动回落全局 ────────────
+  // ── 缺省档（auto）：声明 30 行（29 + 自定位行）→ 预设档实例未出现 ⇒ 自动回落全局 ────────────
   resetAll()
   indexMod.apply(makeCtx(), { presetIds: ['ppt'] })
   await flush() // 声明走的是异步队列（inject → register），让它落地
-  ok('§40 缺省档：声明 28 行 = 27 条 standard 组合行 + 第 28 行自定位行（"只在预设里可见"靠它）',
-    declared.length === 1 && declared[0]?.plugins?.length === 28 && declared[0]?.plugins?.at(-1)?.id === 'ppt-studio-scope',
+  ok('§40 缺省档：声明 30 行 = 29 条智能体模式（ptc）组合行 + 第 30 行自定位行（"只在预设里可见"靠它）',
+    declared.length === 1 && declared[0]?.plugins?.length === 30 && declared[0]?.plugins?.at(-1)?.id === 'ppt-studio-scope',
     `声明=${declared.length} 次｜行数=${declared[0]?.plugins?.length}｜末行=${declared[0]?.plugins?.at(-1)?.id ?? '(无)'}`)
   ok('§40 缺省档：健康判定期间**不注册**能力面（隔离生效时 profile 档必须零能力面）',
     tools === 0 && cmds === 0 && skills === 0 && listeners === 0,
@@ -2756,14 +2785,39 @@ ok('bundle：已转为公开发布 npm（无 private + publishConfig.access=publ
     typeof globalThis.__pptScopeApplied?.at === 'number' && globalThis.__pptScopeApplied.at > 0,
     JSON.stringify(globalThis.__pptScopeApplied))
 
-  // ── 传统档（scope=profile）：不隔离、能力面全局，声明回到 27 行（不含自定位行）──────────────
+  // ── 智能体模式提示段：order / 撤回 / 兼容 context 形状（0.4.1 active section 契约；GitHub #4 回归）──
+  {
+    const wfSid = 'smoke-wf-order-probe'
+    const h = handlers.get('system-prompt/assemble')
+    const prev = [{ name: 'ppt-workflow', order: 1, text: 'stale' }]
+    await stateMod.saveSession(wfSid, { ...stateMod.DEFAULT_SESSION(), workflowActive: true, taskType: 'from-scratch' })
+    const active = await h({ sections: prev }, { agent: { session: { id: wfSid } } }, async () => ({ sections: prev }))
+    const secA = active.sections.find((s) => s.name === 'ppt-workflow')
+    ok('§40 提示段：激活时注入带有限数字 order 的 ppt-workflow 段（order=3300：PTC_ONLY/MCP 之后、TOOLS_SDK=5000 之前）',
+      secA && Number.isFinite(secA.order) && secA.order === routerMod.PPT_WORKFLOW_ORDER && secA.order >= 3100 && secA.order < 5000 && active.sections.filter((s) => s.name === 'ppt-workflow').length === 1,
+      `order=${JSON.stringify(secA?.order)}｜同段数=${active.sections.filter((s) => s.name === 'ppt-workflow').length}`)
+    ok('§40 提示段：激活文本含智能体模式调用约定（run_code + tools.ppt_*），保留完整/快速工作流铁律',
+      secA?.text?.includes('tools.ppt_*') && secA.text.includes('run_code') && secA.text.includes('ppt_verify'), `textLen=${secA?.text?.length ?? 0}`)
+    await stateMod.saveSession(wfSid, { ...stateMod.DEFAULT_SESSION(), workflowActive: false })
+    const idle = await h({ sections: prev }, { agent: { session: { id: wfSid } } }, async () => ({ sections: prev }))
+    const secI = idle.sections.find((s) => s.name === 'ppt-workflow')
+    ok('§40 提示段：未激活时返回同名空文本段（撤回已提交的旧指令）、order 仍有限、仅一份',
+      secI && secI.text === '' && Number.isFinite(secI.order) && idle.sections.filter((s) => s.name === 'ppt-workflow').length === 1,
+      `textLen=${secI?.text?.length ?? '(缺段)'}｜order=${JSON.stringify(secI?.order)}｜同段数=${idle.sections.filter((s) => s.name === 'ppt-workflow').length}`)
+    const fallback = await h({ sections: [] }, { toolStep: { agent: { session: { id: wfSid } } } }, async () => ({ sections: [] }))
+    ok('§40 提示段：context.agent 缺失时回退 toolStep.agent，仍产出空文本段（0.4.1 context 形状兼容）',
+      fallback.sections.some((s) => s.name === 'ppt-workflow' && s.text === '' && Number.isFinite(s.order)),
+      `sections=[${fallback.sections.map((s) => s.name).join(', ')}]`)
+  }
+
+  // ── 传统装配档（scope=profile，非 DSH 传统模式）：不隔离、能力面全局，声明回到 29 行（不含自定位行）──────────────
   resetAll()
   const trBase = { tools, skills }
   indexMod.apply(makeCtx(), { scope: 'profile' })
   await grace()
-  ok('§40 传统档：能力面注册在装入层（全局可见），且声明**不含**自定位行（27 行）',
+  ok('§40 profile 档（scope=profile）：能力面注册在装入层（全局可见），且声明**不含**自定位行（29 行）',
     tools - trBase.tools === 22 && skills - trBase.skills === 17 && declared.length === 1
-      && declared[0]?.plugins?.length === 27 && declared[0]?.plugins?.at(-1)?.id !== 'ppt-studio-scope'
+      && declared[0]?.plugins?.length === 29 && declared[0]?.plugins?.at(-1)?.id !== 'ppt-studio-scope'
       && presetMod.presetDeliveryStatus().isolation === 'profile',
     `增量 tools=${tools - trBase.tools} skills=${skills - trBase.skills}｜行数=${declared[0]?.plugins?.length}｜isolation=${presetMod.presetDeliveryStatus().isolation}`)
 
@@ -2802,8 +2856,8 @@ ok('bundle：已转为公开发布 npm（无 private + publishConfig.access=publ
   // ── 0.1.7 的**真适配**：预设靠"向注册表声明"交付（写目录那条路已被上游删除）────────────
   // 判据分三层：① 真的调到 register 了；② 声明形状对（id/名/序/行数/内容）；③ 双挂载不会声明两次。
   const declDirect = presetMod.presetDeclaration()
-  ok('§40 预设组合：名字/简介/序号取自包内 `agent-presets/ppt/`（27 条 standard 组合行；选择器里显示的就是这些）',
-    declDirect.name === 'PPT 工作室' && declDirect.order === 2 && declDirect.plugins.length === 27
+  ok('§40 预设组合：名字/简介/序号取自包内 `agent-presets/ppt/`（29 条智能体模式 ptc 组合行；选择器里显示的就是这些）',
+    declDirect.name === 'PPT 工作室' && declDirect.order === 2 && declDirect.plugins.length === 29
       && typeof declDirect.description === 'string' && declDirect.description.length > 10,
     `name=${declDirect.name}｜order=${declDirect.order}｜行数=${declDirect.plugins.length}｜desc=${declDirect.description.length} 字`)
   // `!!js` 必须**保真**成 Loader 认的 `{__jsExpr}`：降级成普通字符串会让
@@ -2814,16 +2868,22 @@ ok('bundle：已转为公开发布 npm（无 private + publishConfig.access=publ
   ok('§40 预设组合：`!!js` 表达式保真为 `{__jsExpr}`（降级成字符串 ⇒ Windows 上 pwsh 行会被误停用）',
     bashD?.__jsExpr === "process.platform === 'win32'" && pwshD?.__jsExpr === "process.platform !== 'win32'",
     `bash=${JSON.stringify(bashD)}｜pwsh=${JSON.stringify(pwshD)}`)
-  // 0.4.0-alpha.1（v0.3.0-rc.3 workflow-ralph-removal + rc.4 tool-registry-selector）：standard 把 delegation 组拆回顶层
-  // 并删掉 workflow-ptc/tool-workflow；新增 progress-updates；tool-plugin-manager 的 disabled 改为按 profileContext 动态判断。
+  // 0.4.1-alpha.1（智能体模式 ptc 为默认）：预设以 ptc 全量组合为底——
+  // tool-registry-ptc + tool-cua(exposedTool:cua) + progress-updates + 动态 plugin-manager/plugin-market；
+  // 不含旧的 delegation/workflow-ptc/tool-workflow/tool-ralph；三个 subagent 行在顶层；不挂 native 根选择器行。
   {
     const ids = declDirect.plugins.map((r) => r.id)
     const noLegacy = !ids.includes('delegation') && !ids.includes('workflow-ptc') && !ids.includes('tool-workflow') && !ids.includes('tool-ralph')
     const topRows = ['tool-subagent-control', 'tool-subagent', 'tool-subagent-fork'].every((id) => rowOf(declDirect, id)?.name?.startsWith('@deepseek-ai/dsh-tool-subagent') && rowOf(declDirect, id)?.group !== true)
     const prog = rowOf(declDirect, 'progress-updates')?.name === '@deepseek-ai/dsh-progress-updates'
+    const ptcRoot = rowOf(declDirect, 'tool-registry-ptc')?.name === '@deepseek-ai/dsh-tool-registry-ptc'
+    const cua = rowOf(declDirect, 'tool-cua')?.name === '@deepseek-ai/dsh-tool-cua' && rowOf(declDirect, 'tool-cua')?.config?.exposedTool === 'cua'
     const mgr = rowOf(declDirect, 'tool-plugin-manager')?.disabled?.__jsExpr === "!ctx.get('profileContext')"
-    ok('§40 0.4.0 预设结构：新增 progress-updates；delegation 组与 workflow/ralph 行已移除，三个 subagent 行回到顶层，plugin-manager 按 profileContext 动态禁用',
-      prog && noLegacy && topRows && mgr, `progress-updates=${prog}｜无旧 delegation/workflow/ralph=${noLegacy}｜subagent 顶层=${topRows}｜mgr=${JSON.stringify(rowOf(declDirect, 'tool-plugin-manager')?.disabled)}`)
+    const market = rowOf(declDirect, 'tool-plugin-market')?.disabled?.__jsExpr === "!ctx.get('profileContext')"
+    const noNative = !ids.includes('tool-registry-native')
+    ok('§40 0.4.1 智能体模式预设结构：tool-registry-ptc + tool-cua(exposedTool=cua) + progress-updates；无 delegation/workflow/ralph；三个 subagent 在顶层；manager/market 动态禁用；不挂 native 根',
+      prog && noLegacy && topRows && ptcRoot && cua && mgr && market && noNative,
+      `progress=${prog}｜ptcRoot=${ptcRoot}｜cua=${JSON.stringify(rowOf(declDirect, 'tool-cua')?.config)}｜noLegacy=${noLegacy}｜noNative=${noNative}｜mgr=${mgr}｜market=${market}`)
   }
   ok('§40 隔离代码历史：`mountForAgent` 那套"插件自己按 agent 门控"仍不恢复（实现改走预设作用域）',
     indexMod.mountForAgent === undefined, `mountForAgent=${typeof indexMod.mountForAgent}`)
@@ -2896,9 +2956,9 @@ ok('bundle：已转为公开发布 npm（无 private + publishConfig.access=publ
     '仓库根文件仍在 ✓')
 }
 
-// ── 41b. 预设漂移门禁认得 **0.1.7 的新参照格式**（hermetic：自带夹具，不依赖本机装没装 DSH）──
-// 为什么要有这条：0.1.7 把参照物从 `dsh-agent-presets/presets/standard/agent.cordis.yml`（条目数组）
-// 换成 `dsh-web-app/presets/standard.patch.yml`（patch → insert → `config.plugins`）。
+// ── 41b. 预设漂移门禁认得 **0.4.1 的 ptc 参照格式**（hermetic：自带夹具，不依赖本机装没装 DSH）──
+// 为什么要有这条：0.1.7 把参照物换成 patch → insert → config.plugins；0.4.1 起本预设以默认智能体模式
+// `dsh-web-app/presets/ptc.patch.yml` 为基线（旧 standard 已改名为传统模式并标 legacy）。
 // 旧脚本找不到参照时**静默跳过**——于是"整套 DSH 相关检查都在跳过"伪装成了 250/0 全绿。
 // 这条夹具把新格式**钉死**：报漂移要真报、找不到参照要真喊。
 {
@@ -2907,23 +2967,34 @@ ok('bundle：已转为公开发布 npm（无 private + publishConfig.access=publ
   await rm(fx, { recursive: true, force: true })
   const refDir = join(fx, 'node_modules', '@deepseek-ai', 'dsh-web-app', 'presets')
   await mkdir(refDir, { recursive: true })
-  const refFile = join(refDir, 'standard.patch.yml')
+  const refFile = join(refDir, 'ptc.patch.yml')
   const oursText = readFileSync(join(root, 'agent-presets', 'ppt', 'agent.cordis.yml'), 'utf8')
   // 我们的组合原样缩进成 `config.plugins` 的值（**纯文本缩进** ⇒ `!!js` 保真，不经过序列化）
   const nest = (text) => text.split('\n').map((l) => (l.trim() ? '          ' + l : l)).join('\n')
-  const modernPatch = (rows) => `- insert:\n    - id: preset-standard\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: standard\n        order: 1\n        plugins:\n${nest(rows)}\n`
+  const modernPatch = (rows, id = 'ptc') => `- insert:\n    - id: preset-${id}\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: ${id}\n        order: 1\n        plugins:\n${nest(rows)}\n`
   const cpScript = join(root, 'scripts', 'check-preset.mjs')
   const pin = join(fx, 'pinned.yml')
   const runCp = (refPath, extra = []) => spawnSync(process.execPath, [cpScript, '--ref', refPath, ...extra], { encoding: 'utf8' })
   await writeFile(refFile, modernPatch(oursText), 'utf8')
   const okRef = runCp(refFile, ['--require'])
-  ok('0.1.7：预设门禁认得新参照格式（patch → insert → config.plugins）——行相同 ⇒ 漂移 0',
-    okRef.status === 0 && /modern/.test(okRef.stdout) && /漂移 0/.test(okRef.stdout),
+  ok('0.4.1：预设门禁认得 ptc 参照格式（patch → insert → config.plugins）——行相同 ⇒ 漂移 0 / 缺行 0',
+    okRef.status === 0 && /modern/.test(okRef.stdout) && /漂移 0/.test(okRef.stdout) && /缺行 0/.test(okRef.stdout),
     (okRef.stdout ?? '').split('\n').filter((l) => /格式|预设自检/.test(l)).join(' | ').slice(0, 150))
   await writeFile(pin, modernPatch(oursText.replace('maxBytes: 65536', 'maxBytes: 4096')), 'utf8')
   const bad = runCp(pin)
-  ok('0.1.7：参照行被改动 ⇒ **报漂移并 exit 1**（门禁真在比对，不是解析完就放过）',
+  ok('0.4.1：参照行被改动 ⇒ **报漂移并 exit 1**（门禁真在比对，不是解析完就放过）',
     bad.status === 1 && /配置漂移/.test(bad.stdout), `exit=${bad.status}｜报漂移=${/配置漂移/.test(bad.stdout)}`)
+  // 缺行必须 FAIL（旧实现只 WARN，导致 0.4.1 新增 tool-cua 时预设漂移而门禁全绿）
+  // 参照多出一行（模拟随包 ptc 新增行而本预设没跟——旧门禁只 WARN，如 0.4.1 的 tool-cua）
+  await writeFile(pin, modernPatch(`${oursText}- id: ref-only-new-row\n  name: '@deepseek-ai/dsh-ref-only'\n`), 'utf8')
+  const missRow = runCp(pin, ['--require'])
+  ok('0.4.1：参照有、本预设缺行（如 progress-updates/tool-cua）⇒ **FAIL exit 1**（缺行不再只 WARN）',
+    missRow.status === 1 && /缺行 1/.test(missRow.stdout) && /随包含有、本预设缺少/.test(missRow.stdout), `exit=${missRow.status}｜缺行行=${(missRow.stdout.match(/预设自检[^\n]*/) ?? ['(无)'])[0].slice(0, 80)}`)
+  // 参照预设 id 不是 ptc（例如误拿 standard）⇒ 明确拒绝
+  await writeFile(pin, modernPatch(oursText, 'standard'), 'utf8')
+  const wrongRef = runCp(pin, ['--require'])
+  ok('0.4.1：modern 参照不是智能体模式 ptc（如 standard）⇒ 明确拒绝（防拿错基线）',
+    wrongRef.status === 1 && /不是 DSH 默认「智能体模式」预设/.test(wrongRef.stderr + wrongRef.stdout), `exit=${wrongRef.status}｜${String(wrongRef.stderr + wrongRef.stdout).replace(/\s+/g, ' ').trim().slice(0, 100)}`)
   // 旧格式（0.1.6 的条目数组）：我们的组合文件**本身就是**这个格式 ⇒ 原样当参照 ⇒ 漂移 0。
   // 这条同时证明"legacy 分支真的把行读进来比对了"，而不是识别完就放过。
   await writeFile(pin, oursText, 'utf8')

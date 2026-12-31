@@ -1,5 +1,5 @@
 {
-  "measuredAt": "2026-10-23",
+  "measuredAt": "2026-12-31",
   "estimator": "CJK=1 token/字；其余=4 字节/token",
   "toolCount": 22,
   "tools": [
@@ -241,19 +241,19 @@
     }
   ],
   "workflow": {
-    "tokens": 4409,
-    "chars": 6941,
-    "quickTokens": 575,
-    "quickChars": 836,
+    "tokens": 4582,
+    "chars": 7258,
+    "quickTokens": 748,
+    "quickChars": 1153,
     "note": ""
   },
   "totals": {
     "tools": 4729,
     "skills": 1007,
-    "workflow": 4409,
-    "all": 10145
+    "workflow": 4582,
+    "all": 10318
   },
-  "reason": "1.2.4 发版前重设基线：1.2.1 把技能从 4 本扩到 17 本（技能目录 433→1007 tokens）后旧基线（2026-09-27，常驻 4925/含工作流 9334）未同步、门禁长期假红却无人发现；本批把 --check 接入 npm test/test:fast 并重设到当前实测",
+  "reason": "1.3.0 适配 DSH 0.4.1 智能体模式：完整/快速工作流段新增 4 行 PTC（run_code + tools.ppt_*）调用约定并去歧义（标准模式→完整模式），工作流段 4409→4582 tokens；常驻工具/技能面不变；含工作流 10145→10318（+1.71%，在 +5% 门槛内）",
   "history": [
     {
       "measuredAt": "2026-09-27",
@@ -264,6 +264,16 @@
         "all": 9334
       },
       "reason": ""
+    },
+    {
+      "measuredAt": "2026-10-23",
+      "totals": {
+        "tools": 4729,
+        "skills": 1007,
+        "workflow": 4409,
+        "all": 10145
+      },
+      "reason": "1.2.4 发版前重设基线：1.2.1 把技能从 4 本扩到 17 本（技能目录 433→1007 tokens）后旧基线（2026-09-27，常驻 4925/含工作流 9334）未同步、门禁长期假红却无人发现；本批把 --check 接入 npm test/test:fast 并重设到当前实测"
     }
   ]
 }

@@ -1,5 +1,5 @@
 {
-  "inputsHash": "54fc2d346d8c30ed2ca940f31da8769c0d04be196a0536b08f4bf7e081c465a6",
+  "inputsHash": "16c5f70bd838fb969140b5526c7d222fde6a151543790cc33630b8c12120fe3f",
   "size": {
     "width": 960,
     "height": 540
@@ -40,6 +40,7 @@
       "expectedOutOfSafeArea": [],
       "contrastExempt": [],
       "overlapMode": "declared",
+      "blocksExpanded": [],
       "groups": [],
       "elements": [
         {
@@ -625,6 +626,7 @@
       "expectedOutOfSafeArea": [],
       "contrastExempt": [],
       "overlapMode": "declared",
+      "blocksExpanded": [],
       "groups": [],
       "elements": [
         {
@@ -1118,6 +1120,7 @@
       "expectedOutOfSafeArea": [],
       "contrastExempt": [],
       "overlapMode": "declared",
+      "blocksExpanded": [],
       "groups": [],
       "elements": [
         {
@@ -1757,66 +1760,77 @@
           "pair": [
             "lb0",
             "a0"
-          ]
+          ],
+          "reason": "箭头跨越承载条（示意图设计意图）"
         },
         {
           "pair": [
             "lb3",
             "a0"
-          ]
+          ],
+          "reason": "箭头跨越承载条（示意图设计意图）"
         },
         {
           "pair": [
             "lb3",
             "a1"
-          ]
+          ],
+          "reason": "箭头跨越承载条（示意图设计意图）"
         },
         {
           "pair": [
             "lb1",
             "a1"
-          ]
+          ],
+          "reason": "箭头跨越承载条（示意图设计意图）"
         },
         {
           "pair": [
             "lb1",
             "a2"
-          ]
+          ],
+          "reason": "箭头跨越承载条（示意图设计意图）"
         },
         {
           "pair": [
             "lb2",
             "a2"
-          ]
+          ],
+          "reason": "箭头跨越承载条（示意图设计意图）"
         },
         {
           "pair": [
             "lb2",
             "a3"
-          ]
+          ],
+          "reason": "箭头跨越承载条（示意图设计意图）"
         },
         {
           "pair": [
             "lb3",
             "a3"
-          ]
+          ],
+          "reason": "箭头跨越承载条（示意图设计意图）"
         },
         {
           "pair": [
             "lb3",
             "a4"
-          ]
+          ],
+          "reason": "箭头跨越承载条（示意图设计意图）"
         },
         {
           "pair": [
             "lb0",
             "a4"
-          ]
+          ],
+          "reason": "箭头跨越承载条（示意图设计意图）"
         }
       ],
       "expectedOutOfSafeArea": [],
       "contrastExempt": [],
       "overlapMode": "declared",
+      "blocksExpanded": [],
       "groups": [],
       "elements": [
         {
@@ -2562,6 +2576,7 @@
       "expectedOutOfSafeArea": [],
       "contrastExempt": [],
       "overlapMode": "declared",
+      "blocksExpanded": [],
       "groups": [],
       "elements": [
         {
@@ -3119,6 +3134,7 @@
       "expectedOutOfSafeArea": [],
       "contrastExempt": [],
       "overlapMode": "declared",
+      "blocksExpanded": [],
       "groups": [],
       "elements": [
         {
@@ -3527,6 +3543,7 @@
       "expectedOutOfSafeArea": [],
       "contrastExempt": [],
       "overlapMode": "declared",
+      "blocksExpanded": [],
       "groups": [],
       "elements": [
         {
@@ -3965,6 +3982,7 @@
       "expectedOutOfSafeArea": [],
       "contrastExempt": [],
       "overlapMode": "declared",
+      "blocksExpanded": [],
       "groups": [],
       "elements": [
         {
@@ -4505,6 +4523,7 @@
       "expectedOutOfSafeArea": [],
       "contrastExempt": [],
       "overlapMode": "declared",
+      "blocksExpanded": [],
       "groups": [],
       "elements": [
         {
@@ -5168,6 +5187,7 @@
       "expectedOutOfSafeArea": [],
       "contrastExempt": [],
       "overlapMode": "declared",
+      "blocksExpanded": [],
       "groups": [],
       "elements": [
         {
@@ -5869,6 +5889,7 @@
       "expectedOutOfSafeArea": [],
       "contrastExempt": [],
       "overlapMode": "declared",
+      "blocksExpanded": [],
       "groups": [],
       "elements": [
         {
@@ -6313,6 +6334,7 @@
       "expectedOutOfSafeArea": [],
       "contrastExempt": [],
       "overlapMode": "declared",
+      "blocksExpanded": [],
       "groups": [],
       "elements": [
         {
@@ -6964,6 +6986,7 @@
       "expectedOutOfSafeArea": [],
       "contrastExempt": [],
       "overlapMode": "declared",
+      "blocksExpanded": [],
       "groups": [],
       "elements": [
         {

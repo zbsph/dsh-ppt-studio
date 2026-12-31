@@ -8,6 +8,11 @@ name: CI
 # （Git for Windows 默认 core.autocrlf=true），而按 `\n` 做的行锚定文本手术在 CRLF 上**静默失效**，
 # 于是 `resolveDeck` 抛 `page file missing: pages/_cover.yaml`，整条自检直接崩。
 # 结论：本仓库的"绿"必须由**别人机器上的干净检出**来定义，所以要有 CI。
+#
+# 2026-12-31 加固（§7.9）：PR 不再只跑快测档，clean-checkout 在两个 OS 上都跑完整 npm test（含
+# build/LF/lib/smoke/audit-manual-facts/check-supply-chain/check-package/check-workflows）；
+# 另设 real-host job 在 Windows 上装 dsh-target 钉版 CLI + pnpm 精确版跑 check-preset --require 与
+# verify-preset-scope（隔离 DSH_HOME）；main/手动再跑 verify:package 严格敏感扫描与 release 项。
 
 on:
   push:
@@ -24,9 +29,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # 门禁 1（核心）：干净检出跑 npm test。
-  # ubuntu 侧顺带把"**没有 Office**"这条路钉住：Office 相关的断言必须**显式降级为跳过**
-  # （并保持断言总数恒定——否则 §37.10 的文档计数自证会假红），不能靠"作者机器有 Office"蒙过去。
+  # 门禁 1（核心）：干净检出（Linux + Windows）跑完整 npm test。
+  # ubuntu 侧顺带把"**没有 Office**"这条路钉住：Office 相关断言必须显式降级/跳过。
   clean-checkout:
     name: clean checkout (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -38,56 +42,28 @@ jobs:
           - ubuntu-latest
           - windows-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
         with:
-          # 快测档要按"本次 PR 改了哪些文件"选影响面 ⇒ 需要能 diff 到 base（默认浅克隆拿不到）
           fetch-depth: 0
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 24.22.3
 
-      # 无 lockfile（本包只有一个运行时依赖 yaml），所以用 install 而不是 ci。
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
+      - name: Install dependencies（lockfile 必须存在，npm ci 复现）
+        run: npm ci --no-audit --no-fund
 
-      # 发行字节：所有跟踪的文本文件必须是 LF。
-      # git 安装（创意工坊那条 `dsh plugin add <仓库 URL>`）与 tgz 安装（npm pack 工作区）
-      # 必须是**同一份字节**；唯一能悄悄破坏它的就是检出的换行转换。
-      # `.gitattributes`（`* text=auto eol=lf`）负责钉死，这里负责"钉死失效时当场红"。
       - name: Distribution bytes are LF
         run: node scripts/check-tracked-lf.mjs
 
-      # 2026-09-27 起**测试分档**（用户要求"轻量化测试"，见 docs/05「测试分档」）：
-      #   · PR  → `test:fast`：廉价跨切面守卫永远全跑 + 按改动文件选影响面；改动文件取不到时 **fail-safe 跑全量**
-      #   · main/手动 → `npm test`：全量门禁（合并门槛不降）
-      # 为什么 PR 可以降档：真正的深回归（真渲染/真装包/端到端）只在发版与批次边界跑；
-      # 而"改 A 文件、断言在 B 文件"这一类漂移，由快测里那几条廉价守卫当场抓住（LF / lib / 手册事实 / 计数自证）。
-      - name: 取本次 PR 的改动文件（给快测档选影响面）
-        if: github.event_name == 'pull_request'
-        shell: bash
-        run: |
-          git fetch --no-tags --depth=1 origin "${{ github.event.pull_request.base.sha }}" || true
-          if git diff --name-only "${{ github.event.pull_request.base.sha }}...HEAD" > "$RUNNER_TEMP/changed.txt" 2>/dev/null; then
-            echo "改动文件 $(wc -l < "$RUNNER_TEMP/changed.txt") 个"
-          else
-            : > "$RUNNER_TEMP/changed.txt"   # 取不到 ⇒ 空 ⇒ 快测档按 fail-safe 跑全量
-          fi
-          echo "TEST_FAST_FILES=$RUNNER_TEMP/changed.txt" >> "$GITHUB_ENV"
-
-      - name: npm run test:fast（PR：快测档）
-        if: github.event_name == 'pull_request'
-        run: npm run test:fast
-
-      - name: npm test（main / 手动：全量门禁）
-        if: github.event_name != 'pull_request'
+      # PR / main / 手动统一跑全量门禁：build → LF → lib → unknown-keys → removed-traces → generators
+      # → smoke → 预设自检 → prompt 成本 → 手画基线 → ... → audit-manual-facts → check-supply-chain
+      # → check-package（打包+安装+敏感扫描）→ check-workflows。
+      - name: npm test（PR 与 main/手动同一门槛：含 build/LF/lib/smoke/audit/package/supply-chain/workflows）
         run: npm test
 
-      # 防"改了 src、忘了 build 并提交 lib"：两条测试档的第一步都是 build（src→lib）。
-      # `npm test` 里的 check-lib-sync 跑在 build **之后** ⇒ 恒真，抓不到漏提交；
-      # 这里在测试结束后检查工作区：若 lib/ 出现未提交变更，说明提交的构建产物是旧的
-      # （package.json 的 files 只发 lib，git 安装 / npm 包都会拿到旧代码）。
-      # 只查 lib/，避开不同平台上其它生成物的无意义字节差异。
+      # 防"改了 src、忘了 build 并提交 lib"：npm test 里的 check-lib-sync 跑在 build **之后** ⇒ 恒真；
+      # 这里在测试结束后检查工作区：若 lib/ 出现未提交变更，说明提交的构建产物是旧的。
       - name: 构建产物必须已提交（lib/ 干净）
         shell: bash
         run: |
@@ -100,45 +76,109 @@ jobs:
           fi
           echo "✓ lib/ 与提交内容一致（构建产物已入库）"
 
-  # 门禁 2：**用户会敲的那条命令**（被测 DSH 版本来自 dsh-target.json，必须与桌面端/网页端目标一致），在一个隔离的 DSH_HOME 里真跑一遍。
-  # 只跑单元测试是不够的：安装路径（pnpm 规格、dsh.bundle.patch 是否被认到、bundles 是否自动入栈、
-  # 升级时字节是否真换）只有真 launcher 才能证明。钉 Windows 是因为插件的真实用户几乎都在 Windows
-  # （PowerPoint 用户），顺带覆盖 junction / 路径分隔符 / 无 Office 三条真实差异。
+      # main / 手动路径额外跑严格敏感扫描（docs/skills 清洗完成后作为发布门禁）；PR 只做默认 check-package 报告。
+      - name: verify:package（严格敏感扫描，main/手动）
+        if: github.event_name != 'pull_request'
+        run: npm run verify:package:strict
+
+  # 门禁 2：真宿主（钉版 CLI + 精确 pnpm；隔离 DSH_HOME）。所有事件都跑，PR 不再跳过安装链。
+  real-host:
+    name: real host (DSH target, isolated DSH_HOME)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24.22.3
+
+      - name: Install dsh CLI（版本来自 dsh-target.json 单一事实源）
+        shell: bash
+        run: npm install -g "@deepseek-ai/dsh@$(node -p "require('./dsh-target.json').dsh")"
+
+      - name: Install pnpm（精确版本，packageManager 同步）
+        run: npm install -g pnpm@11.21.0
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Preset drift gate（--require，DSH 目标版本已装：漂移/缺行都红）
+        run: node scripts/check-preset.mjs --require --self-test
+
+      - name: Real-host isolation matrix（隔离 DSH_HOME；含 system/message 写回+读回断言）
+        env:
+          DSH_HOME: ${{ runner.temp }}/dsh-ci-home
+          DSH_PERMISSION_MODE: danger-full-access
+          PPT_SCOPE_PERMISSION: danger-full-access
+        run: node scripts/verify-preset-scope.mjs --strict
+
+  # 门禁 3：用户会敲的那条命令（隔离 DSH_HOME 真装）；仅 main / 手动（避免 PR 被钉版/上游网络波动挡）。
   install-path:
     name: one-command install (Windows, isolated DSH_HOME)
-    # PR 只跑快测档（干净检出的 test:fast）；安装链在 main / 手动 时跑全量，
-    # 避免"钉版/上游变化"把 PR 假红挡住。
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 24.22.3
 
-      - name: Install dsh CLI (version comes from dsh-target.json — single source of truth)
+      - name: Install dsh CLI（版本来自 dsh-target.json 单一事实源）
         shell: bash
         run: npm install -g "@deepseek-ai/dsh@$(node -p "require('./dsh-target.json').dsh")"
 
-
-      # `dsh plugin` 是 pnpm 转发器（缺 pnpm 时脚本会自行跳过并打印原因）
-      - name: Install pnpm
-        run: npm install -g pnpm@11
+      - name: Install pnpm（精确版本）
+        run: npm install -g pnpm@11.21.0
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
-      # 预设漂移门禁在"干净检出 + 没装 DSH"时会打印"门禁本轮没有生效"后跳过（check-preset 的设计是
-      # 不阻断无 DSH 的极简装配）。本 job **真装了** dsh-target.json 钉的那版 CLI ⇒ 用 --require
-      # 把它变成硬门禁：上游改了 standard 预设而本仓副本没跟，这里必须红。
-      # （另外模板变量守卫在任何部署都生效，与参照物是否存在无关。）
       - name: Preset drift gate（--require，DSH 目标版本已装）
         run: node scripts/check-preset.mjs --require --self-test
 
-      # scripts/verify-bundle-install.mjs：npm pack → 隔离 DSH_HOME →
-      # `dsh plugin --profile web add <tgz>` → 断言依赖入栈 / bundles 自动包含本包 /
-      # --dump-config 见本插件行 / 升级路径真换字节 / --local 迭代模式挂载副本==仓库构建。
+      # scripts/verify-bundle-install.mjs（严格模式）：缺 dsh/pnpm 即失败；缺 mount base 记 SKIP 且严格模式红。
       - name: Pack + install into an isolated DSH_HOME
         run: npm run test:bundle
+
+  # 门禁 4：main/手动跑可用的 release 项（非 Office 必需项；Office 相关见下方说明）。
+  # Office 相关：verify-native-charts / verify:products 需要真实 PowerPoint(COM) 或 LibreOffice kit；
+  # 托管 windows-latest 不保证有 Office ⇒ 本 job 对 native-charts 用 --allow-skip（缺前置只打印 ⏭ SKIP，
+  # 不计 PASS）；严格 Office 自证仍在装有 Office 的发版机跑 `npm run test:release`（不带 --allow-skip）。
+  release-checks:
+    name: release checks (Windows, non-Office + explicit SKIP for Office)
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24.22.3
+
+      - name: Install dsh CLI（版本来自 dsh-target.json）
+        shell: bash
+        run: npm install -g "@deepseek-ai/dsh@$(node -p "require('./dsh-target.json').dsh")"
+
+      - name: Install pnpm（精确版本）
+        run: npm install -g pnpm@11.21.0
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Release tier（跳过已在 clean-checkout 跑的 core；必需项严格，Office 可选任务缺前置显式 SKIP）
+        env:
+          DSH_HOME: ${{ runner.temp }}/dsh-ci-release-home
+          DSH_PERMISSION_MODE: danger-full-access
+          PPT_SCOPE_PERMISSION: danger-full-access
+        run: node scripts/test-release.mjs --allow-skip --skip-core
+
+      - name: Real-asset regression（仓库内 WPS fixture；外部真实 deck 缺失时显式 SKIP）
+        run: node scripts/regression-real.mjs

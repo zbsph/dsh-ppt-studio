@@ -1,6 +1,6 @@
 /**
  * v0.9.0 双轨迁移（幂等）：为外部模板补齐真相层——
- * ① 原始 pptx → templates/<id>/template.pptx（用户桌面模板库）
+ * ① 原始 pptx → templates/<id>/template.pptx（源目录：env PPT_TEMPLATE_LIBRARY 或 argv，缺省 ~/ppt-template-library）
  * ② 已渲染 COM 整页 PNG（~/.dsh/ppt-studio/fidelity/orig/<模板名>/NN.png）→ templates/<id>/previews/
  * ③ template.yaml 补 sourcePptx/previews 元数据
  * 用法：node scripts/migrate-templates-dualtrack.mjs
@@ -17,16 +17,12 @@ import { homedir } from 'node:os'
 import YAML from 'yaml'
 
 const TPL_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'templates')
-const DESK = 'C:\\Users\\11867\\Desktop\\ppt模板库'
+const DESK = process.env.PPT_TEMPLATE_LIBRARY ?? join(homedir(), 'ppt-template-library')
 const ORIG = join(homedir(), '.dsh', 'ppt-studio', 'fidelity', 'orig')
 
-// 源文件名（桌面/orig 目录名，中文+大小写差异）→ 模板 id
-const MAP = {
-  '实用毕业设计论文答辩PPT模板': '实用毕业设计论文答辩ppt模板',
-  '极简实用部门工作总结PPT模板': '极简实用部门工作总结ppt模板',
-  '深蓝质感论文答辩PPT模板': '深蓝质感论文答辩ppt模板',
-  '简约商务': '简约商务',
-}
+// 源文件名（原名去掉 .pptx，中文+大小写差异）→ 模板 id；由 env JSON 提供，不写死历史模板名：
+//   PPT_TEMPLATE_MAP='{"your-source":"your-template-id"}' node scripts/migrate-templates-dualtrack.mjs
+const MAP = process.env.PPT_TEMPLATE_MAP ? JSON.parse(process.env.PPT_TEMPLATE_MAP) : {}
 
 let done = 0
 for (const [srcName, tplId] of Object.entries(MAP)) {
