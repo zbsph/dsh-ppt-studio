@@ -139,7 +139,7 @@ jobs:
             [ -e "$PKG/$f" ] || { echo "::error::tgz 缺少必需项：$f"; exit 1; }
           done
           # 与 scripts/check-package.mjs 同口径的敏感模式扫描（发布前闸门）；排除检查器自身（词表自指）
-          if grep -rInE --exclude=check-package.mjs --include='*.js' --include='*.mjs' --include='*.cjs' --include='*.md' --include='*.json' --include='*.yml' --include='*.yaml' --include='*.ps1' --include='*.sh' '11867|1186788349@qq\.com|SharkCode|fighter_capacity|Desktop[/\\]ppt模板库|深蓝质感论文答辩|简约商务|实用毕业设计论文答辩|极简实用部门工作总结' "$PKG"; then
+          if grep -rInE --include='*.js' --include='*.mjs' --include='*.cjs' --include='*.md' --include='*.json' --include='*.yml' --include='*.yaml' --include='*.ps1' --include='*.sh' --exclude=check-package.mjs '11867|1186788349@qq\.com|SharkCode|fighter_capacity|Desktop[/\\]ppt模板库|深蓝质感论文答辩|简约商务|实用毕业设计论文答辩|极简实用部门工作总结' "$PKG"; then
             echo "::error::包内容命中敏感模式（个人路径/邮箱/旧模板名），拒绝发布"; exit 1
           fi
           if grep -rInE 'git reset --hard|git checkout -- examples|gh run cancel|npm publish|node scripts/smoke\.mjs|node scripts/[a-z0-9-]+\.mjs' "$PKG/skills"; then
